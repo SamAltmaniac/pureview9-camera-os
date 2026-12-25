@@ -256,34 +256,80 @@ class FastCamera2Engine(
         }
     }
 
-    private fun createCaptureSession() {
+    @Volatile
+    private var activeSessionHasPreview: Boolean = true
+    @Volatile
+    private var activeSessionHasJpeg: Boolean = false
+    @Volatile
+    private var activeSessionHasRaw: Boolean = false
+
+    private fun createCaptureSession(attempt: Int = 0) {
         val device = cameraDevice ?: return
         val tv = textureView ?: return
         val st = tv.surfaceTexture ?: return
         st.setDefaultBufferSize(previewSize.width, previewSize.height)
         val previewSurface = Surface(st)
 
-        val surfaces = mutableListOf(previewSurface)
-        val encSurf = tetherVideoSurface
-        if (encSurf != null && encSurf.isValid) {
-            surfaces.add(encSurf)
+        val encSurf = tetherVideoSurface?.takeIf { it.isValid }
+        val surfaces = mutableListOf<Surface>()
+        var hasPreview = false
+        var hasJpeg = false
+        var hasRaw = false
+
+        if (encSurf != null) {
+            when (attempt) {
+                0 -> {
+                    // Attempt 0: preview + hardware video encoder + 1 still surface (RAW if offload, else JPEG)
+                    surfaces.add(previewSurface); hasPreview = true
+                    surfaces.add(encSurf)
+                    if (tetherRawOffloadOnly && rawReader != null) {
+                        surfaces.add(rawReader!!.surface); hasRaw = true
+                    } else if (jpegReader != null) {
+                        surfaces.add(jpegReader!!.surface); hasJpeg = true
+                    }
+                }
+                1 -> {
+                    // Attempt 1: CTS-guaranteed 2-surface preview + hardware video encoder
+                    surfaces.add(previewSurface); hasPreview = true
+                    surfaces.add(encSurf)
+                }
+                else -> {
+                    // Attempt 2: pure sensor-head mode (hardware video encoder surface only — ideal for 4K + OLED blackout)
+                    surfaces.add(encSurf)
+                }
+            }
+        } else {
+            surfaces.add(previewSurface); hasPreview = true
+            jpegReader?.surface?.let { surfaces.add(it); hasJpeg = true }
+            rawReader?.surface?.let { surfaces.add(it); hasRaw = true }
         }
-        jpegReader?.surface?.let { surfaces.add(it) }
-        rawReader?.surface?.let { surfaces.add(it) }
 
         try {
             @Suppress("DEPRECATION")
             device.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
                     captureSession = session
+                    activeSessionHasPreview = hasPreview
+                    activeSessionHasJpeg = hasJpeg
+                    activeSessionHasRaw = hasRaw
                     updateRepeatingPreview()
-                    val rawFlag = if (rawReader != null) "RAW16+JPEG" else "JPEG"
-                    val streamFlag = if (encSurf != null) " | PV9S LIVE" else ""
-                    notifyStatus("Cam ${currentSettings.cameraId} ready ($rawFlag | ${currentSettings.engineMode.label}$streamFlag)")
+                    val capsFlag = buildList {
+                        if (hasRaw) add("RAW16")
+                        if (hasJpeg) add("JPEG")
+                        if (encSurf != null) add("PV9S LIVE")
+                        if (!hasPreview) add("HEADLESS")
+                    }.joinToString("+")
+                    notifyStatus("Cam ${currentSettings.cameraId} ready ($capsFlag | ${currentSettings.engineMode.label})")
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    notifyStatus("Session configuration failed")
+                    if (encSurf != null && attempt < 2) {
+                        Log.w(TAG, "CaptureSession attempt $attempt failed with PV9S surface; retrying fallback ${attempt + 1}")
+                        notifyStatus("Camera2 stream limit on attempt $attempt; falling back to mode ${attempt + 1}...")
+                        createCaptureSession(attempt + 1)
+                    } else {
+                        notifyStatus("Session configuration failed (attempt=$attempt)")
+                    }
                 }
             }, cameraHandler)
         } catch (e: Exception) {
@@ -295,19 +341,20 @@ class FastCamera2Engine(
     private fun updateRepeatingPreview() {
         val device = cameraDevice ?: return
         val session = captureSession ?: return
-        val st = textureView?.surfaceTexture ?: return
-        val previewSurface = Surface(st)
-        val encSurf = tetherVideoSurface
+        val st = textureView?.surfaceTexture
+        val encSurf = tetherVideoSurface?.takeIf { it.isValid }
 
         try {
-            val template = if (encSurf != null && encSurf.isValid) {
+            val template = if (encSurf != null) {
                 CameraDevice.TEMPLATE_RECORD
             } else {
                 CameraDevice.TEMPLATE_PREVIEW
             }
             val builder = device.createCaptureRequest(template).apply {
-                addTarget(previewSurface)
-                if (encSurf != null && encSurf.isValid) {
+                if (activeSessionHasPreview && st != null) {
+                    addTarget(Surface(st))
+                }
+                if (encSurf != null) {
                     addTarget(encSurf)
                 }
                 applyManualAndVendorControls(this, isStillCapture = false)
@@ -391,11 +438,11 @@ class FastCamera2Engine(
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
 
             var hasTarget = false
-            if (s.format.saveJpeg && jpegReader != null) {
+            if (s.format.saveJpeg && activeSessionHasJpeg && jpegReader != null) {
                 builder.addTarget(jpegReader!!.surface)
                 hasTarget = true
             }
-            if (s.format.saveRaw && rawReader != null) {
+            if (s.format.saveRaw && activeSessionHasRaw && rawReader != null) {
                 synchronized(rawLock) {
                     latestRawImage?.close()
                     latestRawImage = null
@@ -405,8 +452,23 @@ class FastCamera2Engine(
                 builder.addTarget(rawReader!!.surface)
                 hasTarget = true
             }
-            if (!hasTarget && jpegReader != null) {
+            if (!hasTarget && activeSessionHasJpeg && jpegReader != null) {
                 builder.addTarget(jpegReader!!.surface)
+                hasTarget = true
+            }
+            if (!hasTarget && activeSessionHasRaw && rawReader != null) {
+                synchronized(rawLock) {
+                    latestRawImage?.close()
+                    latestRawImage = null
+                    latestCaptureResult = null
+                    pendingRawStem = stem
+                }
+                builder.addTarget(rawReader!!.surface)
+                hasTarget = true
+            }
+            if (!hasTarget) {
+                notifyStatus("Still capture unavailable while video-only fallback session is active")
+                return false
             }
 
             val tagReport = applyManualAndVendorControls(builder, isStillCapture = true)

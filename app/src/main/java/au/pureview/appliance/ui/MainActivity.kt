@@ -308,6 +308,9 @@ class MainActivity : Activity() {
         cameraEngine.listener = object : FastCamera2Engine.Listener {
             override fun onStatusMessage(message: String) {
                 txtStatusHud.text = message
+                if (pv9sServer.connectedClientCount > 0) {
+                    pv9sServer.publishMetadata(JSONObject().put("status", message))
+                }
             }
 
             override fun onCaptureSaved(file: File, mimeType: String, vendorTagsSummary: String) {
