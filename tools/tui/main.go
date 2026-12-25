@@ -108,6 +108,7 @@ type cliConfig struct {
 	fps         int
 	bitrate     int
 	noAutoStart bool
+	autoRecord  bool
 	blackout    bool
 	rawOffload  bool
 	hwdec       string
@@ -257,7 +258,11 @@ func (s *StudioState) Start(ctx context.Context) {
 		s.cfg.v4l2, s.cfg.recordDir, s.cfg.rawOutDir, s.Log,
 	)
 
-	if s.streaming {
+	if s.cfg.autoRecord {
+		s.sinks.StartRecording()
+	}
+
+	if s.streaming || s.cfg.autoRecord {
 		go s.ApplyTether(true)
 	}
 
@@ -1256,6 +1261,7 @@ func main() {
 	flag.IntVar(&cfg.fps, "fps", 0, "Override FPS")
 	flag.IntVar(&cfg.bitrate, "bitrate", 0, "Override bitrate in Mbps")
 	flag.BoolVar(&cfg.noAutoStart, "no-auto-start", false, "Do not auto-start video stream")
+	flag.BoolVar(&cfg.autoRecord, "auto-record", false, "Start MKV+Gyroflow clip recording immediately on boot")
 	flag.BoolVar(&cfg.blackout, "blackout", false, "Start with phone OLED blackout enabled")
 	flag.BoolVar(&cfg.rawOffload, "raw-offload", false, "Stream RAW16 DNG straight to NVMe (0B phone storage)")
 	flag.StringVar(&cfg.hwdec, "hwdec", "nvdec", "mpv/ffmpeg hardware decode backend (default: nvdec)")
