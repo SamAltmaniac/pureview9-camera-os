@@ -125,13 +125,33 @@ def read_pv9s_packet(sock: socket.socket):
     }
 
 
-def setup_adb_forwards(stream_port: int, control_port: int) -> None:
-    for port in (stream_port, control_port):
-        cmd = ["adb", "forward", f"tcp:{port}", f"tcp:{port}"]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"adb forward failed ({' '.join(cmd)}): {res.stderr.strip()}")
-    print(f"[+] USB-C ADB tunnel ready: localhost:{stream_port} (PV9S) & localhost:{control_port} (Control)")
+def _pick_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _adb_forward_with_fallback(preferred_local: int, remote_port: int) -> int:
+    cmd = ["adb", "forward", f"tcp:{preferred_local}", f"tcp:{remote_port}"]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode == 0:
+        return preferred_local
+    if "Address already in use" in res.stderr:
+        alt = _pick_free_local_port()
+        cmd2 = ["adb", "forward", f"tcp:{alt}", f"tcp:{remote_port}"]
+        res2 = subprocess.run(cmd2, capture_output=True, text=True)
+        if res2.returncode == 0:
+            print(f"[i] Local port {preferred_local} is busy; forwarded localhost:{alt} -> phone:{remote_port}")
+            return alt
+        raise RuntimeError(f"adb forward failed ({' '.join(cmd2)}): {res2.stderr.strip()}")
+    raise RuntimeError(f"adb forward failed ({' '.join(cmd)}): {res.stderr.strip()}")
+
+
+def setup_adb_forwards(stream_port: int, control_port: int) -> tuple[int, int]:
+    local_stream = _adb_forward_with_fallback(stream_port, stream_port)
+    local_control = _adb_forward_with_fallback(control_port, control_port)
+    print(f"[+] USB-C ADB tunnel ready: localhost:{local_stream} (PV9S) & localhost:{local_control} (Control)")
+    return local_stream, local_control
 
 
 def post_tether_control(host: str, control_port: int, payload: dict) -> Optional[dict]:
@@ -407,12 +427,14 @@ def main() -> int:
         f"| {codec.upper()} {width}x{height}@{fps} {bitrate} Mbps (adaptive={adaptive})"
     )
 
+    stream_port = args.port
+    control_port = args.control_port
     if use_usb:
-        setup_adb_forwards(args.port, args.control_port)
+        stream_port, control_port = setup_adb_forwards(args.port, args.control_port)
 
     remote_proxy: Optional[ThreadingHTTPServer] = None
     if args.remote_port > 0:
-        remote_proxy = start_remote_proxy(args.remote_port, host, args.control_port)
+        remote_proxy = start_remote_proxy(args.remote_port, host, control_port)
 
     auto_started = False
     if not args.no_auto_start:
@@ -428,7 +450,7 @@ def main() -> int:
             "rawOffloadOnly": args.raw_offload,
             "oledBlackout": args.blackout,
         }
-        resp = post_tether_control(host, args.control_port, ctrl)
+        resp = post_tether_control(host, control_port, ctrl)
         if resp is not None:
             auto_started = True
             print(f"[+] Phone sensor-head configured: {json.dumps(resp)}")
@@ -463,8 +485,8 @@ def main() -> int:
     try:
         while not stop_requested:
             try:
-                print(f"[*] Connecting to PV9S stream at {host}:{args.port}...")
-                sock = socket.create_connection((host, args.port), timeout=10.0)
+                print(f"[*] Connecting to PV9S stream at {host}:{stream_port}...")
+                sock = socket.create_connection((host, stream_port), timeout=10.0)
                 sock.settimeout(2.0)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
@@ -522,7 +544,7 @@ def main() -> int:
             time.sleep(1.5)
             if use_usb:
                 try:
-                    setup_adb_forwards(args.port, args.control_port)
+                    stream_port, control_port = setup_adb_forwards(args.port, args.control_port)
                 except Exception:
                     pass
     finally:
@@ -534,7 +556,7 @@ def main() -> int:
             print("[*] Waking phone OLED and stopping remote encoder...")
             post_tether_control(
                 host,
-                args.control_port,
+                control_port,
                 {"videoStreaming": False, "oledBlackout": False},
             )
     return 0
