@@ -49,6 +49,8 @@ class WifiTetherServer(
         fun listMediaFiles(): List<File>
         fun getProbeJson(): JSONObject
         fun getUploadStats(): Pair<Int, Int>
+        fun getTetherStreamStatus(): JSONObject = JSONObject()
+        fun configureTetherStream(payload: JSONObject): JSONObject = getTetherStreamStatus()
     }
 
     private val running = AtomicBoolean(false)
@@ -165,8 +167,15 @@ class WifiTetherServer(
                     put("uploadQueued", queued)
                     put("uploadSynced", synced)
                     put("mediaCount", bridge.listMediaFiles().size)
+                    put("tether", bridge.getTetherStreamStatus())
                 }
                 writeJsonResponse(out, 200, json)
+            }
+
+            method == "POST" && path == "/api/tether" -> {
+                val payload = JSONObject(String(body, Charsets.UTF_8).ifBlank { "{}" })
+                val updated = bridge.configureTetherStream(payload)
+                writeJsonResponse(out, 200, updated)
             }
 
             method == "POST" && path == "/api/capture" -> {

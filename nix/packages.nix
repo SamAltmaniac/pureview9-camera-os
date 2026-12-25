@@ -148,6 +148,31 @@ let
     };
   };
 
+  pureview-stream-rx = stdenv.mkDerivation {
+    pname = "pureview-stream-rx";
+    version = "1.0.0";
+    inherit src;
+
+    nativeBuildInputs = [ makeWrapper ];
+    dontBuild = true;
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/libexec/pureview-companion" "$out/bin"
+      install -m 0755 tools/companion/pureview_stream_rx.py "$out/libexec/pureview-companion/pureview_stream_rx.py"
+      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-stream-rx" \
+        --add-flags "$out/libexec/pureview-companion/pureview_stream_rx.py" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}"
+      runHook postInstall
+    '';
+
+    meta = with lib; {
+      description = "Ultra-low-latency PV9S USB-C/Wi-Fi studio receiver (NVIDIA NVDEC, v4l2loopback, MKV+Gyroflow, RAW DNG)";
+      platforms = platforms.linux;
+      mainProgram = "pureview-stream-rx";
+    };
+  };
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -156,10 +181,11 @@ let
       pureview-provision
       pureview-restore
       pureview-dng-receiver
+      pureview-stream-rx
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, and DNG receiver) for Nokia 9 PureView";
+      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -172,6 +198,7 @@ in
     pureview-provision
     pureview-restore
     pureview-dng-receiver
+    pureview-stream-rx
     pureview9-tools
     ;
 }

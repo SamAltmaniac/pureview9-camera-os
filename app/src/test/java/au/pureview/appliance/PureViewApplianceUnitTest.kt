@@ -127,4 +127,37 @@ class PureViewApplianceUnitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun pv9sProtocolAndTetherServerRoundTrip() {
+        val freePort = ServerSocket(0).use { it.localPort }
+        val server = au.pureview.appliance.stream.TetherStreamServer(port = freePort)
+        try {
+            assertTrue(server.start())
+            server.publishMetadata(JSONObject().put("codec", "hevc").put("width", 1920))
+            server.publishVideoConfig(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x40), isHevc = true)
+
+            java.net.Socket("127.0.0.1", freePort).use { client ->
+                client.soTimeout = 3_000
+                val inp = client.getInputStream()
+
+                val p1 = au.pureview.appliance.stream.Pv9sProtocol.readPacket(inp)!!
+                assertEquals(au.pureview.appliance.stream.Pv9sProtocol.TYPE_META_JSON, p1.type)
+                assertTrue(String(p1.payload).contains("hevc"))
+
+                val p2 = au.pureview.appliance.stream.Pv9sProtocol.readPacket(inp)!!
+                assertEquals(au.pureview.appliance.stream.Pv9sProtocol.TYPE_VIDEO_CONFIG, p2.type)
+                assertEquals(5, p2.payload.size)
+
+                val fakeDng = ByteArray(1024) { (it % 199).toByte() }
+                assertTrue(server.publishRawDng(fakeDng, timestampNs = 123456789L))
+                val p3 = au.pureview.appliance.stream.Pv9sProtocol.readPacket(inp)!!
+                assertEquals(au.pureview.appliance.stream.Pv9sProtocol.TYPE_RAW_DNG, p3.type)
+                assertEquals(123456789L, p3.timestampNs)
+                assertEquals(fakeDng.toList(), p3.payload.toList())
+            }
+        } finally {
+            server.stop()
+        }
+    }
 }

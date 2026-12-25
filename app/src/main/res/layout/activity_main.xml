@@ -475,7 +475,81 @@
                     android:textColor="#FFFFFF"
                     android:textSize="11sp" />
             </LinearLayout>
+
+            <!-- Tethered Sensor-Head Mode (USB-C adb forward :9095 -> NixOS RTX GPU) -->
+            <TextView
+                android:id="@+id/txtTetherStreamDetails"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Tethered GPU Sensor-Head (:9095): Standby"
+                android:textColor="#7FD8FF"
+                android:textSize="12sp"
+                android:typeface="monospace" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnToggleTetherStream"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="PV9S Video: OFF"
+                    android:textAllCaps="false"
+                    android:textColor="#7FD8FF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnToggleRawOffload"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="RAW: Phone Disk"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnOledBlackout"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/pill_bg"
+                android:text="OLED Blackout (Cool Tethered Mode)"
+                android:textAllCaps="false"
+                android:textColor="#9AA6B2"
+                android:textSize="11sp" />
         </LinearLayout>
     </ScrollView>
+
+    <!-- Pure-Black OLED Blackout Overlay (Zero display power/heat while tethered to laptop GPU) -->
+    <FrameLayout
+        android:id="@+id/oledBlackoutOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/txtBlackoutHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:text="TETHERED SENSOR-HEAD MODE\nPV9S :9095 ACTIVE\n\nLong-press anywhere to wake OLED"
+            android:textColor="#262626"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+    </FrameLayout>
 
 </FrameLayout>

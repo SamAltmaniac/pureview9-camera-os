@@ -32,6 +32,22 @@ in
           (in addition to systemd-logind uaccess for active desktop sessions).
         '';
       };
+
+      virtualWebcam = {
+        enable = lib.mkEnableOption "v4l2loopback virtual webcam (/dev/video10) for PureView 9 tethered studio streaming";
+
+        videoNr = lib.mkOption {
+          type = lib.types.int;
+          default = 10;
+          description = "V4L2 device number (e.g. 10 -> /dev/video10).";
+        };
+
+        cardLabel = lib.mkOption {
+          type = lib.types.str;
+          default = "PureView 9 Studio Camera";
+          description = "Human-readable V4L2 device label shown in OBS, browsers, and OpenCV.";
+        };
+      };
     };
 
     services.pureview9-dng-receiver = {
@@ -102,6 +118,14 @@ in
       environment.systemPackages = lib.mkIf cfgHw.installTools [
         pvPkgs.pureview9-tools
       ];
+    })
+
+    (lib.mkIf cfgHw.virtualWebcam.enable {
+      boot.extraModulePackages = [ config.boot.kernelPackages.v4l2loopback ];
+      boot.kernelModules = [ "v4l2loopback" ];
+      boot.extraModprobeConfig = ''
+        options v4l2loopback devices=1 video_nr=${toString cfgHw.virtualWebcam.videoNr} card_label="${cfgHw.virtualWebcam.cardLabel}" exclusive_caps=1
+      '';
     })
 
     (lib.mkIf cfgSvc.enable {

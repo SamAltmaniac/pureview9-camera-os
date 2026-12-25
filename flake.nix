@@ -66,6 +66,10 @@
             type = "app";
             program = "${pkgs.pureview-dng-receiver}/bin/pureview-dng-receiver";
           };
+          pureview-stream-rx = {
+            type = "app";
+            program = "${pkgs.pureview-stream-rx}/bin/pureview-stream-rx";
+          };
         });
 
       devShells = forAllSystems (system:
@@ -95,12 +99,15 @@
         in
         {
           # Default shell: fast, 100% free software — everything needed to connect the phone,
-          # probe Light ASIC tags, inspect APKs/DNGs, provision the appliance, and receive DNGs.
+          # probe Light ASIC tags, inspect APKs/DNGs, provision the appliance, and receive
+          # ultra-low-latency NVDEC video + RAW16 DNGs over USB-C / 5 GHz Wi-Fi.
           default = pkgs.mkShell {
             name = "pureview9-host-shell";
             packages = [
               pvPkgs.pureview9-tools
               pkgs.python3
+              pkgs.ffmpeg
+              pkgs.mpv
               pkgs.jadx
               pkgs.apktool
               pkgs.exiftool
@@ -110,10 +117,10 @@
             ];
 
             shellHook = ''
-              echo "PureView 9 Camera OS — NixOS Host Shell"
-              echo "  Tools: pureview-probe | pureview-parse-dump | pureview-provision | pureview-restore | pureview-dng-receiver"
-              echo "  Utils: adb | fastboot | jadx | apktool | exiftool | lsusb"
-              echo "  Need to build the Android APK? Enter: nix develop .#android-build"
+              echo "PureView 9 Camera OS — NixOS Host & RTX Studio Shell"
+              echo "  Tools: pureview-probe | pureview-provision | pureview-stream-rx | pureview-dng-receiver | pureview-restore"
+              echo "  Utils: adb | fastboot | mpv (NVDEC) | ffmpeg | jadx | apktool | exiftool | lsusb"
+              echo "  Build Android APK: nix develop .#android-build"
             '';
           };
 

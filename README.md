@@ -89,6 +89,8 @@ Add this flake as an input in your system `/etc/nixos/flake.nix` and import `nix
           hardware.pureview9 = {
             enable = true;
             users = [ "youruser" ];
+            # Optional: expose /dev/video10 virtual webcam for OBS / OpenCV
+            virtualWebcam.enable = true;
           };
 
           # Optional: run the wireless DNG auto-upload receiver as a systemd service
@@ -110,7 +112,7 @@ Or use the overlay directly via `nixpkgs.overlays = [ pureview9.overlays.default
 
 ### 2. Enter a DevShell or Run Tools Directly
 ```bash
-# Lightweight host shell (100% free software: adb, fastboot, python3, jadx, apktool, exiftool, pureview-* CLIs)
+# Lightweight host shell (100% free software: adb, fastboot, mpv, ffmpeg, python3, jadx, apktool, exiftool, pureview-* CLIs)
 nix develop
 
 # Or run any tool directly without entering a shell:
@@ -119,6 +121,13 @@ nix run .#pureview-provision -- --dry-run
 nix run .#pureview-provision -- --apply
 nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 nix run .#pureview-restore
+
+# Tethered USB-C Studio Mode (OLED blackout on phone + NVIDIA RTX NVDEC live monitor + zero-reencode MKV/Gyroflow + RAM RAW16 DNG offload):
+nix run .#pureview-stream-rx -- --usb --blackout --raw-offload \
+  --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# Also feed /dev/video10 virtual webcam (requires hardware.pureview9.virtualWebcam.enable = true):
+nix run .#pureview-stream-rx -- --usb --blackout --v4l2 /dev/video10
 
 # Full Android APK build shell (JDK 17, Gradle, Android SDK 34, NixOS-patched aapt2 override):
 nix develop .#android-build

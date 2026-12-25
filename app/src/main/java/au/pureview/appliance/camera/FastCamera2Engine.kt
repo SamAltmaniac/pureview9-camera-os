@@ -88,6 +88,35 @@ class FastCamera2Engine(
     private var intervalCaptured = 0
     private var intervalRunnable: Runnable? = null
 
+    // Tethered Sensor-Head mode (USB-C / 5GHz Wi-Fi offload to NixOS GPU)
+    @Volatile
+    var tetherVideoSurface: Surface? = null
+        private set
+
+    @Volatile
+    var tetherRawOffloadOnly: Boolean = false
+
+    @Volatile
+    var pauseUiHistogram: Boolean = false
+
+    /** Optional hook that streams RAW16 DNG bytes straight from RAM over PV9S; return true if consumed. */
+    var rawOffloadSink: ((dngBytes: ByteArray, timestampNs: Long) -> Boolean)? = null
+
+    fun setTetherVideoSurface(surface: Surface?) {
+        if (tetherVideoSurface === surface) return
+        tetherVideoSurface = surface
+        val tv = textureView
+        if (cameraDevice != null && tv != null && tv.isAvailable) {
+            cameraHandler?.post {
+                try {
+                    captureSession?.close()
+                    captureSession = null
+                } catch (_: Throwable) {}
+                createCaptureSession()
+            }
+        }
+    }
+
     fun start(view: TextureView, initialSettings: CaptureSettings) {
         textureView = view
         currentSettings = initialSettings
@@ -145,6 +174,7 @@ class FastCamera2Engine(
         }
 
         override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+            if (pauseUiHistogram) return
             // Sample lightweight histogram every ~12 frames without stalling UI
             frameCounter++
             if (frameCounter % 12 == 0) {
@@ -234,6 +264,10 @@ class FastCamera2Engine(
         val previewSurface = Surface(st)
 
         val surfaces = mutableListOf(previewSurface)
+        val encSurf = tetherVideoSurface
+        if (encSurf != null && encSurf.isValid) {
+            surfaces.add(encSurf)
+        }
         jpegReader?.surface?.let { surfaces.add(it) }
         rawReader?.surface?.let { surfaces.add(it) }
 
@@ -244,7 +278,8 @@ class FastCamera2Engine(
                     captureSession = session
                     updateRepeatingPreview()
                     val rawFlag = if (rawReader != null) "RAW16+JPEG" else "JPEG"
-                    notifyStatus("Cam ${currentSettings.cameraId} ready ($rawFlag | ${currentSettings.engineMode.label})")
+                    val streamFlag = if (encSurf != null) " | PV9S LIVE" else ""
+                    notifyStatus("Cam ${currentSettings.cameraId} ready ($rawFlag | ${currentSettings.engineMode.label}$streamFlag)")
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -262,10 +297,19 @@ class FastCamera2Engine(
         val session = captureSession ?: return
         val st = textureView?.surfaceTexture ?: return
         val previewSurface = Surface(st)
+        val encSurf = tetherVideoSurface
 
         try {
-            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            val template = if (encSurf != null && encSurf.isValid) {
+                CameraDevice.TEMPLATE_RECORD
+            } else {
+                CameraDevice.TEMPLATE_PREVIEW
+            }
+            val builder = device.createCaptureRequest(template).apply {
                 addTarget(previewSurface)
+                if (encSurf != null && encSurf.isValid) {
+                    addTarget(encSurf)
+                }
                 applyManualAndVendorControls(this, isStillCapture = false)
             }
             session.setRepeatingRequest(builder.build(), null, cameraHandler)
@@ -492,6 +536,34 @@ class FastCamera2Engine(
         latestCaptureResult = null
 
         try {
+            val sink = rawOffloadSink
+            if (tetherRawOffloadOnly && sink != null) {
+                val baos = ByteArrayOutputStream(16 * 1024 * 1024)
+                DngCreator(chars, res).use { dng ->
+                    dng.writeImage(baos, img)
+                }
+                val bytes = baos.toByteArray()
+                val sensorTs = res.get(android.hardware.camera2.CaptureResult.SENSOR_TIMESTAMP)
+                    ?: System.nanoTime()
+                if (sink.invoke(bytes, sensorTs)) {
+                    val mb = String.format("%.1fMB", bytes.size / (1024.0 * 1024.0))
+                    notifyStatus("Streamed RAW16 DNG ($mb) -> Host (0B phone storage)")
+                    return
+                }
+                // Fallback to local disk if no tethered client was connected
+                val outFile = File(LightVendorBridge.getPureViewDcimDir(), "${stem}.dng")
+                FileOutputStream(outFile).use { it.write(bytes) }
+                indexMediaFile(outFile, "image/x-adobe-dng")
+                mainHandler.post {
+                    listener?.onCaptureSaved(
+                        outFile,
+                        "image/x-adobe-dng",
+                        vendorSummary.ifEmpty { "RAW16 DNG" }
+                    )
+                }
+                return
+            }
+
             val outFile = File(LightVendorBridge.getPureViewDcimDir(), "${stem}.dng")
             DngCreator(chars, res).use { dng ->
                 FileOutputStream(outFile).use { fos ->

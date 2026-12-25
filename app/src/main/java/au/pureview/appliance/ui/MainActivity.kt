@@ -33,6 +33,9 @@ import au.pureview.appliance.input.BluetoothShutterController
 import au.pureview.appliance.network.ApplianceNetworkService
 import au.pureview.appliance.network.AutoUploadManager
 import au.pureview.appliance.network.WifiTetherServer
+import au.pureview.appliance.stream.ImuGyroStreamer
+import au.pureview.appliance.stream.TetherStreamServer
+import au.pureview.appliance.stream.TetherVideoEncoder
 import org.json.JSONObject
 import java.io.File
 
@@ -43,6 +46,7 @@ import java.io.File
  *  - The OS `HOME` Launcher & optional LockTask Kiosk activity (no clutter, instant viewfinder boot)
  *  - Direct Light ASIC Vendor-Tag Camera2 controller + Zero-Lag Manual Pro Camera2 engine
  *  - Hybrid 5-Camera Light hot-folder DNG ingestor + Wireless Studio (`:8080`) + Auto-Upload + BT Shutter
+ *  - Tethered USB-C / 5GHz GPU Sensor-Head (`PV9S` `:9095` hardware HEVC/H.264 + RAM RAW16 + IMU + OLED blackout)
  */
 class MainActivity : Activity() {
 
@@ -52,6 +56,9 @@ class MainActivity : Activity() {
     private lateinit var hybridPipeline: HybridLightPipeline
     private lateinit var autoUploader: AutoUploadManager
     private lateinit var tetherServer: WifiTetherServer
+    private lateinit var pv9sServer: TetherStreamServer
+    private lateinit var videoEncoder: TetherVideoEncoder
+    private lateinit var imuStreamer: ImuGyroStreamer
     private val btShutter = BluetoothShutterController()
 
     private lateinit var viewfinderTexture: TextureView
@@ -62,7 +69,9 @@ class MainActivity : Activity() {
     private lateinit var connectivityPanel: ScrollView
     private lateinit var txtWifiDetails: TextView
     private lateinit var txtBluetoothDetails: TextView
+    private lateinit var txtTetherStreamDetails: TextView
     private lateinit var editUploadUrl: EditText
+    private lateinit var oledBlackoutOverlay: View
 
     private lateinit var btnEngineMode: Button
     private lateinit var btnAsicPreset: Button
@@ -75,9 +84,13 @@ class MainActivity : Activity() {
     private lateinit var btnInterval: Button
     private lateinit var btnToggleServer: Button
     private lateinit var btnToggleBtShutter: Button
+    private lateinit var btnToggleTetherStream: Button
+    private lateinit var btnToggleRawOffload: Button
 
     private var settings = CaptureSettings()
     private var sessionShotCount = 0
+    private var oledBlackoutActive = false
+    private var tetherStreamConfig = TetherVideoEncoder.Config()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +103,14 @@ class MainActivity : Activity() {
         cameraEngine = FastCamera2Engine(this, cameraManager, vendorBridge)
         hybridPipeline = HybridLightPipeline(this)
         autoUploader = AutoUploadManager(this)
+        pv9sServer = TetherStreamServer(
+            port = TetherStreamServer.DEFAULT_PORT,
+            onClientConnected = { videoEncoder.requestKeyFrame() },
+            onClientCountChanged = { runOnUiThread { refreshTetherUi() } }
+        )
+        videoEncoder = TetherVideoEncoder(pv9sServer)
+        imuStreamer = ImuGyroStreamer(this, pv9sServer)
+        cameraEngine.rawOffloadSink = { bytes, tsNs -> pv9sServer.publishRawDng(bytes, tsNs) }
 
         tetherServer = WifiTetherServer(port = 8080, bridge = object : WifiTetherServer.ServerBridge {
             override fun getPreviewJpeg(): ByteArray? = cameraEngine.capturePreviewJpegBytes()
@@ -109,6 +130,11 @@ class MainActivity : Activity() {
             override fun getProbeJson(): JSONObject = vendorBridge.buildProbeReportJson()
             override fun getUploadStats(): Pair<Int, Int> =
                 autoUploader.getQueuedCount() to autoUploader.getCompletedCount()
+            override fun getTetherStreamStatus(): JSONObject = buildTetherStatusJson()
+            override fun configureTetherStream(payload: JSONObject): JSONObject {
+                runOnUiThread { applyTetherConfigPayload(payload) }
+                return buildTetherStatusJson()
+            }
         })
 
         bindViews()
@@ -126,7 +152,9 @@ class MainActivity : Activity() {
         connectivityPanel = findViewById(R.id.connectivityPanel)
         txtWifiDetails = findViewById(R.id.txtWifiDetails)
         txtBluetoothDetails = findViewById(R.id.txtBluetoothDetails)
+        txtTetherStreamDetails = findViewById(R.id.txtTetherStreamDetails)
         editUploadUrl = findViewById(R.id.editUploadUrl)
+        oledBlackoutOverlay = findViewById(R.id.oledBlackoutOverlay)
 
         btnEngineMode = findViewById(R.id.btnEngineMode)
         btnAsicPreset = findViewById(R.id.btnAsicPreset)
@@ -139,6 +167,8 @@ class MainActivity : Activity() {
         btnInterval = findViewById(R.id.btnInterval)
         btnToggleServer = findViewById(R.id.btnToggleServer)
         btnToggleBtShutter = findViewById(R.id.btnToggleBtShutter)
+        btnToggleTetherStream = findViewById(R.id.btnToggleTetherStream)
+        btnToggleRawOffload = findViewById(R.id.btnToggleRawOffload)
 
         editUploadUrl.setText(autoUploader.endpointUrl)
 
@@ -228,7 +258,28 @@ class MainActivity : Activity() {
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }
 
+        btnToggleTetherStream.setOnClickListener {
+            if (videoEncoder.isRunning) {
+                stopTetherVideoStream()
+            } else {
+                startTetherVideoStream(tetherStreamConfig)
+            }
+        }
+        btnToggleRawOffload.setOnClickListener {
+            cameraEngine.tetherRawOffloadOnly = !cameraEngine.tetherRawOffloadOnly
+            refreshTetherUi()
+        }
+        findViewById<Button>(R.id.btnOledBlackout).setOnClickListener {
+            connectivityPanel.visibility = View.GONE
+            setOledBlackout(true)
+        }
+        oledBlackoutOverlay.setOnLongClickListener {
+            setOledBlackout(false)
+            true
+        }
+
         refreshControlLabels()
+        refreshTetherUi()
     }
 
     private fun wireCallbacks() {
@@ -494,10 +545,113 @@ class MainActivity : Activity() {
         }
         hybridPipeline.startWatching()
         tetherServer.start()
+        pv9sServer.start()
         try {
             startForegroundService(Intent(this, ApplianceNetworkService::class.java))
         } catch (_: Throwable) {}
         refreshConnectivityStatus()
+        refreshTetherUi()
+    }
+
+    private fun startTetherVideoStream(config: TetherVideoEncoder.Config) {
+        tetherStreamConfig = config
+        pv9sServer.start()
+        val surf = videoEncoder.start(config, cameraId = settings.cameraId)
+        if (surf != null) {
+            cameraEngine.setTetherVideoSurface(surf)
+            imuStreamer.start()
+            val codecName = if (config.useHevc) "HEVC" else "H.264"
+            txtStatusHud.text = "PV9S :${pv9sServer.port} LIVE ($codecName ${config.width}x${config.height}@${config.fps})"
+        } else {
+            txtStatusHud.text = "PV9S hardware encoder failed to start"
+        }
+        refreshTetherUi()
+    }
+
+    private fun stopTetherVideoStream() {
+        imuStreamer.stop()
+        cameraEngine.setTetherVideoSurface(null)
+        videoEncoder.stop()
+        refreshTetherUi()
+    }
+
+    private fun setOledBlackout(enabled: Boolean) {
+        oledBlackoutActive = enabled
+        cameraEngine.pauseUiHistogram = enabled
+        oledBlackoutOverlay.visibility = if (enabled) View.VISIBLE else View.GONE
+        val lp = window.attributes
+        lp.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
+        refreshTetherUi()
+    }
+
+    private fun buildTetherStatusJson(): JSONObject {
+        val cfg = videoEncoder.activeConfig
+        return JSONObject().apply {
+            put("port", pv9sServer.port)
+            put("serverRunning", pv9sServer.isRunning)
+            put("videoStreaming", videoEncoder.isRunning)
+            put("clients", pv9sServer.connectedClientCount)
+            put("codec", if (cfg.useHevc) "hevc" else "h264")
+            put("width", cfg.width)
+            put("height", cfg.height)
+            put("fps", cfg.fps)
+            put("bitrateMbps", cfg.bitrateBps / 1_000_000)
+            put("rawOffloadOnly", cameraEngine.tetherRawOffloadOnly)
+            put("oledBlackout", oledBlackoutActive)
+            put("videoFramesSent", pv9sServer.getVideoFramesSent())
+            put("rawFramesSent", pv9sServer.getRawFramesSent())
+            put("bytesSent", pv9sServer.getTotalBytesSent())
+        }
+    }
+
+    private fun applyTetherConfigPayload(payload: JSONObject) {
+        if (payload.has("rawOffloadOnly")) {
+            cameraEngine.tetherRawOffloadOnly = payload.optBoolean("rawOffloadOnly", false)
+        }
+        if (payload.has("oledBlackout")) {
+            setOledBlackout(payload.optBoolean("oledBlackout", false))
+        }
+        val wantStream = if (payload.has("videoStreaming")) {
+            payload.optBoolean("videoStreaming", videoEncoder.isRunning)
+        } else {
+            videoEncoder.isRunning
+        }
+        val newCfg = TetherVideoEncoder.Config(
+            width = payload.optInt("width", tetherStreamConfig.width).coerceIn(640, 3840),
+            height = payload.optInt("height", tetherStreamConfig.height).coerceIn(480, 2160),
+            fps = payload.optInt("fps", tetherStreamConfig.fps).coerceIn(15, 60),
+            bitrateBps = (payload.optInt("bitrateMbps", tetherStreamConfig.bitrateBps / 1_000_000)
+                .coerceIn(5, 150)) * 1_000_000,
+            useHevc = payload.optString("codec", if (tetherStreamConfig.useHevc) "hevc" else "h264")
+                .equals("hevc", ignoreCase = true)
+        )
+        if (wantStream) {
+            if (!videoEncoder.isRunning || newCfg != tetherStreamConfig) {
+                startTetherVideoStream(newCfg)
+            }
+        } else if (videoEncoder.isRunning) {
+            stopTetherVideoStream()
+        }
+        refreshTetherUi()
+    }
+
+    private fun refreshTetherUi() {
+        val clients = pv9sServer.connectedClientCount
+        val cfg = videoEncoder.activeConfig
+        val codecName = if (cfg.useHevc) "HEVC" else "H.264"
+        val state = if (videoEncoder.isRunning) {
+            "LIVE $codecName ${cfg.width}x${cfg.height} @ ${cfg.bitrateBps / 1_000_000}Mbps | Clients: $clients"
+        } else {
+            "Standby | Clients: $clients"
+        }
+        txtTetherStreamDetails.text = "Tethered GPU Sensor-Head (:${pv9sServer.port}): $state"
+        btnToggleTetherStream.text = if (videoEncoder.isRunning) "PV9S Video: ON" else "PV9S Video: OFF"
+        btnToggleRawOffload.text = if (cameraEngine.tetherRawOffloadOnly) {
+            "RAW: Host Only (0B)"
+        } else {
+            "RAW: Phone Disk"
+        }
     }
 
     override fun onResume() {
@@ -507,14 +661,18 @@ class MainActivity : Activity() {
             cameraEngine.start(viewfinderTexture, settings)
         }
         refreshConnectivityStatus()
+        refreshTetherUi()
     }
 
     override fun onPause() {
+        stopTetherVideoStream()
         cameraEngine.stop()
         super.onPause()
     }
 
     override fun onDestroy() {
+        stopTetherVideoStream()
+        pv9sServer.stop()
         tetherServer.stop()
         hybridPipeline.stopWatching()
         autoUploader.shutdown()

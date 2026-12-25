@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""
+PureView 9 Tethered Studio Receiver (`pureview-stream-rx`) for NixOS / Linux (NVIDIA RTX NVDEC).
+
+Connects to the Nokia 9 PureView PV9S stream (`:9095`) over USB-C (`adb forward`) or 5 GHz Wi-Fi
+and fans out the incoming stream to:
+  1. Ultra-low-latency live monitor (`mpv --hwdec=nvdec --profile=low-latency --untimed`)
+  2. Virtual Linux webcam (`v4l2loopback` via `ffmpeg -hwaccel cuda` -> `/dev/videoX`)
+  3. Zero-reencode cinema recorder (`ffmpeg -c:v copy` -> `.mkv` + Gyroflow `.gcsv` sidecar)
+  4. Zero-phone-storage RAW16 DNG offload straight to laptop NVMe (`--raw-out`)
+
+Example (USB-C tethered with OLED blackout + NVDEC monitor + MKV/Gyroflow recording):
+    pureview-stream-rx --usb --blackout --raw-offload --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Optional
+
+PV9S_MAGIC = b"PV9S"
+PV9S_VERSION = 1
+PV9S_HEADER_FMT = ">4sBBBBQII"
+PV9S_HEADER_SIZE = struct.calcsize(PV9S_HEADER_FMT)
+
+TYPE_VIDEO_CONFIG = 1
+TYPE_VIDEO_FRAME = 2
+TYPE_RAW_DNG = 3
+TYPE_GYRO_BATCH = 4
+TYPE_META_JSON = 5
+
+FLAG_KEYFRAME = 1 << 0
+FLAG_HEVC = 1 << 1
+
+
+def recv_exact(sock: socket.socket, n: int) -> Optional[bytes]:
+    chunks = bytearray()
+    while len(chunks) < n:
+        part = sock.recv(n - len(chunks))
+        if not part:
+            return None
+        chunks.extend(part)
+    return bytes(chunks)
+
+
+def read_pv9s_packet(sock: socket.socket):
+    hdr = recv_exact(sock, PV9S_HEADER_SIZE)
+    if hdr is None:
+        return None
+    magic, version, ptype, stream_id, flags, ts_ns, payload_len, seq = struct.unpack(
+        PV9S_HEADER_FMT, hdr
+    )
+    if magic != PV9S_MAGIC:
+        raise ValueError(f"Invalid PV9S magic: {magic!r}")
+    if version != PV9S_VERSION:
+        raise ValueError(f"Unsupported PV9S version: {version}")
+    payload = recv_exact(sock, payload_len) if payload_len > 0 else b""
+    if payload is None:
+        return None
+    return {
+        "type": ptype,
+        "stream_id": stream_id,
+        "flags": flags,
+        "timestamp_ns": ts_ns,
+        "sequence": seq,
+        "payload": payload,
+    }
+
+
+def setup_adb_forwards(stream_port: int, control_port: int) -> None:
+    for port in (stream_port, control_port):
+        cmd = ["adb", "forward", f"tcp:{port}", f"tcp:{port}"]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"adb forward failed ({' '.join(cmd)}): {res.stderr.strip()}")
+    print(f"[+] USB-C ADB tunnel ready: localhost:{stream_port} (PV9S) & localhost:{control_port} (Control)")
+
+
+def post_tether_control(host: str, control_port: int, payload: dict) -> Optional[dict]:
+    url = f"http://{host}:{control_port}/api/tether"
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"[!] Control request to {url} failed: {exc}", file=sys.stderr)
+        return None
+
+
+class SinkManager:
+    def __init__(
+        self,
+        codec: str,
+        hwdec: str,
+        enable_monitor: bool,
+        v4l2_device: Optional[str],
+        record_dir: Optional[Path],
+        raw_out_dir: Optional[Path],
+        width: int,
+        height: int,
+        fps: int,
+    ):
+        self.codec = codec  # "hevc" or "h264"
+        self.hwdec = hwdec
+        self.enable_monitor = enable_monitor
+        self.v4l2_device = v4l2_device
+        self.record_dir = record_dir
+        self.raw_out_dir = raw_out_dir
+        self.width = width
+        self.height = height
+        self.fps = fps
+
+        self.monitor_proc: Optional[subprocess.Popen] = None
+        self.v4l2_proc: Optional[subprocess.Popen] = None
+        self.record_proc: Optional[subprocess.Popen] = None
+        self.gyro_file = None
+        self.started = False
+        self.csd_cache: Optional[bytes] = None
+
+        if self.raw_out_dir:
+            self.raw_out_dir.mkdir(parents=True, exist_ok=True)
+        if self.record_dir:
+            self.record_dir.mkdir(parents=True, exist_ok=True)
+
+    def _start_video_sinks(self) -> None:
+        if self.started:
+            return
+        self.started = True
+        lavf_fmt = "hevc" if self.codec == "hevc" else "h264"
+
+        if self.enable_monitor:
+            mpv_cmd = [
+                "mpv",
+                "--no-terminal",
+                f"--hwdec={self.hwdec}",
+                "--profile=low-latency",
+                "--untimed",
+                "--no-cache",
+                "--cache-pause=no",
+                f"--demuxer-lavf-format={lavf_fmt}",
+                "--title=PureView 9 Studio Monitor (RTX NVDEC)",
+                "-",
+            ]
+            print(f"[+] Launching live monitor: {' '.join(mpv_cmd)}")
+            self.monitor_proc = subprocess.Popen(mpv_cmd, stdin=subprocess.PIPE)
+
+        if self.v4l2_device:
+            ff_v4l2 = ["ffmpeg", "-hide_banner", "-loglevel", "warning"]
+            if self.hwdec in ("nvdec", "cuda"):
+                ff_v4l2 += ["-hwaccel", "cuda"]
+            ff_v4l2 += [
+                "-fflags", "nobuffer",
+                "-flags", "low_delay",
+                "-f", lavf_fmt,
+                "-i", "pipe:0",
+                "-vf", "format=yuv420p",
+                "-f", "v4l2",
+                self.v4l2_device,
+            ]
+            print(f"[+] Feeding virtual webcam {self.v4l2_device}: {' '.join(ff_v4l2)}")
+            self.v4l2_proc = subprocess.Popen(ff_v4l2, stdin=subprocess.PIPE)
+
+        if self.record_dir:
+            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            mkv_path = self.record_dir / f"PV9_{stamp}.mkv"
+            gcsv_path = self.record_dir / f"PV9_{stamp}.gcsv"
+            ff_rec = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel", "warning",
+                "-fflags", "+genpts",
+                "-r", str(self.fps),
+                "-f", lavf_fmt,
+                "-i", "pipe:0",
+                "-c:v", "copy",
+                str(mkv_path),
+            ]
+            print(f"[+] Recording zero-reencode cinema stream -> {mkv_path}")
+            print(f"[+] Recording Gyroflow IMU sidecar        -> {gcsv_path}")
+            self.record_proc = subprocess.Popen(ff_rec, stdin=subprocess.PIPE)
+            self.gyro_file = open(gcsv_path, "w", encoding="utf-8")
+            self.gyro_file.write(
+                "GYROFLOW IMU LOG\n"
+                "version,1.3\n"
+                "id,Nokia_9_PureView_AOP_sprout\n"
+                "orientation,XYZ\n"
+                "tscale,0.000000001\n"
+                "gscale,1.0\n"
+                "ascale,1.0\n"
+                "t,gx,gy,gz,ax,ay,az\n"
+            )
+            self.gyro_file.flush()
+
+    def write_video_bytes(self, data: bytes, is_config: bool = False) -> None:
+        if is_config:
+            self.csd_cache = data
+        self._start_video_sinks()
+        for proc in (self.monitor_proc, self.v4l2_proc, self.record_proc):
+            if proc and proc.stdin and proc.poll() is None:
+                try:
+                    proc.stdin.write(data)
+                    proc.stdin.flush()
+                except BrokenPipeError:
+                    pass
+
+    def write_gyro_csv(self, csv_bytes: bytes) -> None:
+        if self.gyro_file:
+            self.gyro_file.write(csv_bytes.decode("utf-8", errors="replace"))
+            self.gyro_file.flush()
+
+    def save_raw_dng(self, dng_bytes: bytes, timestamp_ns: int) -> Path:
+        out_dir = self.raw_out_dir or Path("./PureViewRaw")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        out_path = out_dir / f"PV9_{stamp}_{timestamp_ns}.dng"
+        out_path.write_bytes(dng_bytes)
+        mb = len(dng_bytes) / (1024.0 * 1024.0)
+        print(f"[+] Saved offloaded RAW16 DNG ({mb:.2f} MB) -> {out_path}")
+        return out_path
+
+    def close(self) -> None:
+        for proc in (self.monitor_proc, self.v4l2_proc, self.record_proc):
+            if proc:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+        if self.gyro_file:
+            try:
+                self.gyro_file.close()
+            except Exception:
+                pass
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="PureView 9 Tethered Studio Receiver (PV9S -> NVIDIA NVDEC / v4l2loopback / MKV+Gyroflow / RAW DNG)"
+    )
+    parser.add_argument("--usb", action="store_true", help="Auto-configure USB-C adb forward for :9095 and :8080")
+    parser.add_argument("--host", default="127.0.0.1", help="Phone IP or 127.0.0.1 when using --usb (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=9095, help="PV9S binary stream port (default: 9095)")
+    parser.add_argument("--control-port", type=int, default=8080, help="HTTP control port (default: 8080)")
+
+    parser.add_argument("--codec", choices=("hevc", "h264"), default="hevc", help="Hardware encoder codec (default: hevc)")
+    parser.add_argument("--width", type=int, default=1920, help="Stream width (default: 1920)")
+    parser.add_argument("--height", type=int, default=1080, help="Stream height (default: 1080)")
+    parser.add_argument("--fps", type=int, default=30, help="Target FPS (default: 30)")
+    parser.add_argument("--bitrate", type=int, default=60, help="Hardware bitrate in Mbps (default: 60)")
+
+    parser.add_argument("--no-auto-start", action="store_true", help="Do not call POST /api/tether automatically")
+    parser.add_argument("--blackout", action="store_true", help="Engage pure-black OLED blackout on phone to minimize heat")
+    parser.add_argument("--raw-offload", action="store_true", help="Stream RAW16 DNG captures directly to laptop (0B phone storage)")
+
+    parser.add_argument("--hwdec", default="nvdec", help="mpv/ffmpeg hardware decode backend (default: nvdec for NVIDIA RTX)")
+    parser.add_argument("--no-monitor", action="store_true", help="Disable live mpv monitor window")
+    parser.add_argument("--v4l2", default=None, help="Optional v4l2loopback device (e.g. /dev/video10) for OBS/webcam")
+    parser.add_argument("--record", type=Path, default=None, help="Directory to record zero-reencode .mkv + Gyroflow .gcsv")
+    parser.add_argument("--raw-out", type=Path, default=None, help="Directory to save incoming RAW16 .dng frames")
+
+    args = parser.parse_args()
+
+    if args.usb:
+        setup_adb_forwards(args.port, args.control_port)
+
+    auto_started = False
+    if not args.no_auto_start:
+        ctrl = {
+            "videoStreaming": True,
+            "codec": args.codec,
+            "width": args.width,
+            "height": args.height,
+            "fps": args.fps,
+            "bitrateMbps": args.bitrate,
+            "rawOffloadOnly": args.raw_offload,
+            "oledBlackout": args.blackout,
+        }
+        resp = post_tether_control(args.host, args.control_port, ctrl)
+        if resp is not None:
+            auto_started = True
+            print(f"[+] Phone sensor-head configured: {json.dumps(resp)}")
+
+    stop_requested = False
+
+    def handle_sig(_sig, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    signal.signal(signal.SIGINT, handle_sig)
+    signal.signal(signal.SIGTERM, handle_sig)
+
+    sinks = SinkManager(
+        codec=args.codec,
+        hwdec=args.hwdec,
+        enable_monitor=not args.no_monitor,
+        v4l2_device=args.v4l2,
+        record_dir=args.record,
+        raw_out_dir=args.raw_out,
+        width=args.width,
+        height=args.height,
+        fps=args.fps,
+    )
+
+    print(f"[*] Connecting to PV9S stream at {args.host}:{args.port}...")
+    sock = socket.create_connection((args.host, args.port), timeout=10.0)
+    sock.settimeout(2.0)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    print("[+] Connected! Receiving PV9S frames (Ctrl+C to stop)...")
+
+    video_frames = 0
+    total_bytes = 0
+    t0 = time.monotonic()
+
+    try:
+        while not stop_requested:
+            try:
+                pkt = read_pv9s_packet(sock)
+            except socket.timeout:
+                continue
+            if pkt is None:
+                print("[*] Stream closed by phone.")
+                break
+
+            ptype = pkt["type"]
+            payload = pkt["payload"]
+            total_bytes += PV9S_HEADER_SIZE + len(payload)
+
+            if ptype == TYPE_META_JSON:
+                meta = json.loads(payload.decode("utf-8", errors="replace"))
+                if "codec" in meta:
+                    sinks.codec = meta["codec"]
+                print(f"[i] Stream meta: {meta}")
+            elif ptype == TYPE_VIDEO_CONFIG:
+                sinks.codec = "hevc" if (pkt["flags"] & FLAG_HEVC) else "h264"
+                sinks.write_video_bytes(payload, is_config=True)
+            elif ptype == TYPE_VIDEO_FRAME:
+                sinks.write_video_bytes(payload, is_config=False)
+                video_frames += 1
+                if video_frames % 150 == 0:
+                    elapsed = max(0.001, time.monotonic() - t0)
+                    mbps = (total_bytes * 8.0) / (elapsed * 1_000_000.0)
+                    fps_est = video_frames / elapsed
+                    print(f"[~] {video_frames} frames | {fps_est:.1f} fps | {mbps:.1f} Mbps")
+            elif ptype == TYPE_GYRO_BATCH:
+                sinks.write_gyro_csv(payload)
+            elif ptype == TYPE_RAW_DNG:
+                sinks.save_raw_dng(payload, pkt["timestamp_ns"])
+    finally:
+        sock.close()
+        sinks.close()
+        if auto_started:
+            print("[*] Waking phone OLED and stopping remote encoder...")
+            post_tether_control(
+                args.host,
+                args.control_port,
+                {"videoStreaming": False, "oledBlackout": False},
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
