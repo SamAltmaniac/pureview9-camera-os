@@ -59,3 +59,69 @@ Preview changes first with `--dry-run`, then apply:
 python3 ./tools/companion/pc_dng_receiver.py ./PureViewCaptures --port 9090
 ```
 Enter the printed `http://<pc-ip>:9090/upload` URL in the phone's **Wi-Fi / BT** drawer and tap **Save & Enable Sync**.
+
+---
+
+## NixOS Setup (Flake, Overlay & NixOS Module)
+
+This repository includes a Nix flake ([`flake.nix`](flake.nix)), overlay (`overlays.default`), and NixOS module (`nixosModules.default`) so all host tools, Android SDK/Gradle build dependencies, and USB udev rules work declaratively on NixOS.
+
+### 1. Enable Nokia 9 PureView USB / ADB / Fastboot Permissions in NixOS
+Add this flake as an input in your system `/etc/nixos/flake.nix` and import `nixosModules.default`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    pureview9.url = "path:/path/to/pureview9-camera-os";
+  };
+
+  outputs = { self, nixpkgs, pureview9, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        pureview9.nixosModules.default
+        ({
+          # Adds udev rules for FIH/Nokia (0489), HMD (2e04), Nokia (0421),
+          # Google/AOSP (18d1), and Qualcomm EDL (05c6), plus android-udev-rules
+          # and installs pureview9-tools (pureview-* + adb/fastboot).
+          hardware.pureview9 = {
+            enable = true;
+            users = [ "youruser" ];
+          };
+
+          # Optional: run the wireless DNG auto-upload receiver as a systemd service
+          services.pureview9-dng-receiver = {
+            enable = true;
+            outputDir = "/var/lib/pureview9-captures";
+            port = 9090;
+            openFirewall = true;
+            # tokenFile = "/run/secrets/pureview9-token";
+          };
+        })
+      ];
+    };
+  };
+}
+```
+
+Or use the overlay directly via `nixpkgs.overlays = [ pureview9.overlays.default ];` to get `pkgs.pureview9-tools`, `pkgs.pureview9-udev-rules`, and individual `pkgs.pureview-*` packages.
+
+### 2. Enter a DevShell or Run Tools Directly
+```bash
+# Lightweight host shell (100% free software: adb, fastboot, python3, jadx, apktool, exiftool, pureview-* CLIs)
+nix develop
+
+# Or run any tool directly without entering a shell:
+nix run .#pureview-probe -- --trace-capture
+nix run .#pureview-provision -- --dry-run
+nix run .#pureview-provision -- --apply
+nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
+nix run .#pureview-restore
+
+# Full Android APK build shell (JDK 17, Gradle, Android SDK 34, NixOS-patched aapt2 override):
+nix develop .#android-build
+gradle testDebugUnitTest assembleDebug
+```
+

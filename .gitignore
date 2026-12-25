@@ -21,3 +21,6 @@ vendor_blobs/
 
 __pycache__/
 *.pyc
+.direnv/
+result
+result-*

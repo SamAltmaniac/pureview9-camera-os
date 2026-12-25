@@ -77,9 +77,12 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DEFAULT_APK="${REPO_ROOT}/app/build/outputs/apk/debug/app-debug.apk"
+CWD_APK="${PWD}/app/build/outputs/apk/debug/app-debug.apk"
 
 if [[ -z "$APK_PATH" && -f "$DEFAULT_APK" ]]; then
   APK_PATH="$DEFAULT_APK"
+elif [[ -z "$APK_PATH" && -f "$CWD_APK" ]]; then
+  APK_PATH="$CWD_APK"
 fi
 
 if [[ -n "$APK_PATH" ]]; then
