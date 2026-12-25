@@ -63,6 +63,16 @@ run_adb() {
   fi
 }
 
+run_adb_opt() {
+  if [[ "$MODE" == "dry-run" ]]; then
+    echo "[DRY-RUN] adb $*"
+  else
+    if ! adb "$@"; then
+      echo "    [WARN] Non-fatal Android 10 restriction on: adb $*" >&2
+    fi
+  fi
+}
+
 echo "[*] Mode: ${MODE^^}"
 if [[ "$MODE" == "apply" ]]; then
   adb wait-for-device
@@ -96,16 +106,17 @@ fi
 # 2. Radio Lockdown: Power down Cellular / NFC, keep Wi-Fi & Bluetooth active
 # ------------------------------------------------------------------------------
 echo "[*] 2/5 Configuring radios for Wi-Fi + Bluetooth only (disabling cellular modem & NFC)..."
-run_adb shell settings put global airplane_mode_radios "cell,nfc,wimax"
-run_adb shell settings put global airplane_mode_toggleable_radios "wifi,bluetooth"
-run_adb shell settings put global airplane_mode_on 1
-run_adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null 2>&1 || true
-run_adb shell svc wifi enable
-run_adb shell svc bluetooth enable
+run_adb_opt shell settings put global airplane_mode_radios "cell,nfc,wimax"
+run_adb_opt shell settings put global airplane_mode_toggleable_radios "wifi,bluetooth"
+run_adb_opt shell settings put global airplane_mode_on 1
+run_adb_opt shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
+run_adb_opt shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null 2>&1 || true
+run_adb_opt shell svc wifi enable
+run_adb_opt shell svc bluetooth enable
 # Keep Wi-Fi awake continuously when tethered / serving RAW DNGs
-run_adb shell settings put global wifi_sleep_policy 2
-run_adb shell settings put global ble_scan_always_enabled 0
-run_adb shell settings put global wifi_scan_always_enabled 0
+run_adb_opt shell settings put global wifi_sleep_policy 2
+run_adb_opt shell settings put global ble_scan_always_enabled 0
+run_adb_opt shell settings put global wifi_scan_always_enabled 0
 
 # ------------------------------------------------------------------------------
 # 3. Safe Debloat List for Nokia 9 PureView (Android One / Android 10)
@@ -196,15 +207,15 @@ done
 # 4. OS & Thermal/Memory Tuning for 5-Camera Light ASIC DNG Fusion
 # ------------------------------------------------------------------------------
 echo "[*] 4/5 Applying UI latency, thermal headroom, and camera memory optimizations..."
-run_adb shell settings put global window_animation_scale 0.0
-run_adb shell settings put global transition_animation_scale 0.0
-run_adb shell settings put global animator_duration_scale 0.0
-run_adb shell settings put secure camera_double_tap_power_gesture_disabled 0
-run_adb shell settings put system screen_off_timeout 300000
+run_adb_opt shell settings put global window_animation_scale 0.0
+run_adb_opt shell settings put global transition_animation_scale 0.0
+run_adb_opt shell settings put global animator_duration_scale 0.0
+run_adb_opt shell settings put secure camera_double_tap_power_gesture_disabled 0
+run_adb_opt shell settings put system screen_off_timeout 300000
 
 # Whitelist both our custom Camera Appliance and the stock Light 5-cam engine from Doze battery throttling
-run_adb shell dumpsys deviceidle whitelist "+${APP_PKG}" || true
-run_adb shell dumpsys deviceidle whitelist "+com.hmdglobal.camera2" || true
+run_adb_opt shell dumpsys deviceidle whitelist "+${APP_PKG}"
+run_adb_opt shell dumpsys deviceidle whitelist "+com.hmdglobal.camera2"
 
 # ------------------------------------------------------------------------------
 # 5. Permissions, Default HOME Launcher & Optional LockTask Kiosk Mode
@@ -218,14 +229,14 @@ for perm in \
   android.permission.ACCESS_FINE_LOCATION \
   android.permission.ACCESS_COARSE_LOCATION \
   android.permission.WRITE_SECURE_SETTINGS; do
-  run_adb shell pm grant "$APP_PKG" "$perm" >/dev/null 2>&1 || true
+  run_adb_opt shell pm grant "$APP_PKG" "$perm" >/dev/null 2>&1 || true
 done
 
 # Ensure external PureView config/ingest directories exist on Android 10
-run_adb shell mkdir -p /sdcard/PureViewAppliance /sdcard/DCIM/PureView /sdcard/DCIM/Camera
+run_adb_opt shell mkdir -p /sdcard/PureViewAppliance /sdcard/DCIM/PureView /sdcard/DCIM/Camera
 
 # Set PureView9 Camera Appliance as the default HOME launcher
-run_adb shell cmd package set-home-activity "$MAIN_ACTIVITY" || true
+run_adb_opt shell cmd package set-home-activity "$MAIN_ACTIVITY"
 
 if [[ "$ENABLE_KIOSK" -eq 1 ]]; then
   echo "[*] Enabling Device Owner Kiosk mode (${ADMIN_RECEIVER})..."
