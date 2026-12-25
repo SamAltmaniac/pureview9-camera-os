@@ -1,0 +1,23 @@
+# Build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+
+# Proprietary blobs / dumps pulled locally from the user's own Nokia 9 PureView
+# Keep strictly local for interoperability analysis (never redistribute)
+local_dumps/
+*.lri
+*.dng
+extracted_apks/
+vendor_blobs/
+
+# OS / IDE files
+.DS_Store
+.idea/
+*.keystore
+*.jks
+
+__pycache__/
+*.pyc

@@ -1,0 +1,481 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000"
+    android:keepScreenOn="true">
+
+    <!-- Primary 3-Column 18:9 P-OLED Landscape Camera Layout -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal">
+
+        <!-- Left Mode & Connectivity Rail (Pure Black OLED) -->
+        <LinearLayout
+            android:layout_width="112dp"
+            android:layout_height="match_parent"
+            android:background="#000000"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="8dp">
+
+            <Button
+                android:id="@+id/btnEngineMode"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginBottom="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/pill_bg"
+                android:text="5-CAM ASIC"
+                android:textAllCaps="false"
+                android:textColor="#7CE7FF"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnAsicPreset"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginBottom="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/pill_bg"
+                android:text="5-Cam HDR"
+                android:textAllCaps="false"
+                android:textColor="#FFD580"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnFormat"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginBottom="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/pill_bg"
+                android:text="DNG + JPG"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnCameraNode"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginBottom="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/pill_bg"
+                android:text="CAM 0"
+                android:textAllCaps="false"
+                android:textColor="#CCCCCC"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnConnections"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1.1"
+                android:background="@drawable/pill_bg"
+                android:text="Wi-Fi / BT"
+                android:textAllCaps="false"
+                android:textColor="#8AFFA8"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Center Viewfinder & Pro Telemetry HUD -->
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="#000000">
+
+            <TextureView
+                android:id="@+id/viewfinderTexture"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- Top Status & Wireless Tether Banner -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:layout_margin="10dp"
+                android:background="@drawable/pill_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="12dp"
+                android:paddingTop="6dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="6dp">
+
+                <TextView
+                    android:id="@+id/txtStatusHud"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="PureView 9 Camera OS Initializing..."
+                    android:textColor="#F0F4F8"
+                    android:textSize="12sp"
+                    android:typeface="monospace" />
+
+                <TextView
+                    android:id="@+id/txtNetworkBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="Wi-Fi :8080"
+                    android:textColor="#8AFFA8"
+                    android:textSize="11sp"
+                    android:typeface="monospace" />
+            </LinearLayout>
+
+            <!-- Bottom Left Live Luminance Histogram -->
+            <au.pureview.appliance.ui.HistogramView
+                android:id="@+id/histogramView"
+                android:layout_width="136dp"
+                android:layout_height="54dp"
+                android:layout_gravity="bottom|start"
+                android:layout_marginStart="12dp"
+                android:layout_marginBottom="56dp" />
+
+            <!-- Bottom Manual Pro Controls Bar -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_gravity="bottom"
+                android:layout_margin="8dp"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnIso"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="ISO AUTO"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnShutterSpeed"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="S AUTO"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFocus"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="AF CONT"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnEvBurst"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="EV 0 | 1x"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnInterval"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="INTVL OFF"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Right Shutter & Hybrid Light 5-Cam Column -->
+        <LinearLayout
+            android:layout_width="116dp"
+            android:layout_height="match_parent"
+            android:background="#000000"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="10dp">
+
+            <Button
+                android:id="@+id/btnStockFiveCam"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="@drawable/pill_bg"
+                android:text="Light 5-Cam\nApp"
+                android:textAllCaps="false"
+                android:textColor="#FFD580"
+                android:textSize="10sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/btnShutter"
+                android:layout_width="78dp"
+                android:layout_height="78dp"
+                android:background="@drawable/shutter_button_bg"
+                android:contentDescription="Shutter"
+                android:text="" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/txtLastCapture"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pill_bg"
+                android:gravity="center"
+                android:padding="6dp"
+                android:text="0 shots\nSynced: 0"
+                android:textColor="#D0D8E0"
+                android:textSize="10sp"
+                android:typeface="monospace" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Slide-Over Wi-Fi, Bluetooth & Light ASIC Recon Appliance Drawer -->
+    <ScrollView
+        android:id="@+id/connectivityPanel"
+        android:layout_width="420dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="start"
+        android:background="#F20B0E14"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="PureView 9 Connections &amp; ASIC"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnCloseDrawer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:background="@drawable/pill_bg"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:text="Close"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <!-- Wi-Fi & Studio Server Section -->
+            <TextView
+                android:id="@+id/txtWifiDetails"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="Wi-Fi: Checking..."
+                android:textColor="#8AFFA8"
+                android:textSize="12sp"
+                android:typeface="monospace" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnOpenWifiSettings"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Wi-Fi Networks"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnToggleServer"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Web Studio: ON"
+                    android:textAllCaps="false"
+                    android:textColor="#7CE7FF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Wireless Auto-Upload to PC / NAS -->
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Auto-Upload DNG/JPEG Endpoint (PC / WebDAV / NAS):"
+                android:textColor="#CCCCCC"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/editUploadUrl"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/pill_bg"
+                android:hint="http://192.168.1.50:9090/upload"
+                android:inputType="textUri"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#778899"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSaveUploadUrl"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Save &amp; Enable Sync"
+                    android:textAllCaps="false"
+                    android:textColor="#8AFFA8"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnSyncRecentNow"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Push Latest Shot"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Bluetooth Remote Shutter Section -->
+            <TextView
+                android:id="@+id/txtBluetoothDetails"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Bluetooth: Checking..."
+                android:textColor="#7CE7FF"
+                android:textSize="12sp"
+                android:typeface="monospace" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnOpenBtSettings"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Pair BT Remote"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnToggleBtShutter"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="BT Shutter: ON"
+                    android:textAllCaps="false"
+                    android:textColor="#8AFFA8"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Light ASIC & Camera2 Hardware Recon Tools -->
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Light Lux Capacitor ASIC &amp; HAL Interoperability:"
+                android:textColor="#FFD580"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnInspectAsic"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Inspect HAL Tags"
+                    android:textAllCaps="false"
+                    android:textColor="#FFD580"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnReloadProfile"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/pill_bg"
+                    android:text="Reload JSON Profile"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+</FrameLayout>

@@ -1,0 +1,32 @@
+// Stage-2 AOSP / LineageOS Soong Blueprint for privileged `/system/priv-app` integration.
+// Drop `PureView9CameraAppliance.apk` + this directory into `packages/apps/PureViewAppliance/`
+// inside an AOSP 10 (VNDK 29) or Treble GSI build tree.
+
+android_app_import {
+    name: "PureViewAppliance",
+    apk: "PureView9CameraAppliance.apk",
+    presigned: false,
+    certificate: "platform",
+    privileged: true,
+    dex_preopt: {
+        enabled: true,
+    },
+    overrides: [
+        "Launcher2",
+        "Launcher3",
+        "Launcher3QuickStep",
+        "TrebuchetQuickStep",
+        "Camera2",
+        "Snap",
+        "Aperture",
+    ],
+    required: [
+        "privapp-permissions-pureview.xml",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-pureview.xml",
+    sub_dir: "permissions",
+    src: "privapp-permissions-pureview.xml",
+}

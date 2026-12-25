@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PureView 9 Camera OS</string>
+    <string name="device_admin_desc">Enables dedicated PureView 9 Camera Appliance LockTask kiosk mode.</string>
+</resources>

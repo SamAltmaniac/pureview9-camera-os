@@ -1,0 +1,18 @@
+# Nokia 9 PureView (sdm845 / AOP_sprout) Camera Appliance Tuning
+# Keeps LTE baseband powered down and reserves big Kryo 385 Gold cores + I/O priority
+# for `cameraserver` and Light Lux Capacitor 60-240MP DNG post-processing.
+
+on property:sys.boot_completed=1
+    # Ensure cellular RIL daemons stay stopped to eliminate idle heat & battery drain
+    stop ril-daemon
+    stop vendor.ril-daemon-c
+    stop qmuxd
+
+    # Tune Snapdragon 845 big cluster (cpu4-cpu7) schedutil for rapid burst response on shutter press
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/down_rate_limit_us 20000
+
+    # Reduce background VM swappiness so large 240MP Light ASIC RAW buffers stay resident in 6GB LPDDR4X
+    write /proc/sys/vm/swappiness 20
+    write /proc/sys/vm/dirty_background_ratio 5
+    write /proc/sys/vm/dirty_ratio 15

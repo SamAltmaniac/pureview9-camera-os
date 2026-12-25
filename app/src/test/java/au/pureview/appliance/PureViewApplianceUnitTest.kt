@@ -1,0 +1,130 @@
+package au.pureview.appliance
+
+import android.view.KeyEvent
+import au.pureview.appliance.camera.CaptureFormat
+import au.pureview.appliance.camera.CaptureSettings
+import au.pureview.appliance.camera.EngineMode
+import au.pureview.appliance.camera.LightVendorPreset
+import au.pureview.appliance.input.BluetoothShutterController
+import au.pureview.appliance.network.WifiTetherServer
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.ServerSocket
+import java.net.URL
+import java.nio.file.Files
+
+class PureViewApplianceUnitTest {
+
+    @Test
+    fun bluetoothHidClickerCrossKeyDebouncePreventsDoubleShot() {
+        var fakeTimeMs = 1_000L
+        val bt = BluetoothShutterController(debounceWindowMs = 320L, clockMs = { fakeTimeMs })
+
+        // Many Bluetooth HID tripod clickers emit VOLUME_UP followed 40ms later by ENTER
+        assertEquals(
+            BluetoothShutterController.Action.TRIGGER_SHUTTER,
+            bt.onKeyDown(KeyEvent.KEYCODE_VOLUME_UP, null)
+        )
+        fakeTimeMs += 40L
+        assertEquals(
+            BluetoothShutterController.Action.CONSUMED_DEBOUNCED,
+            bt.onKeyDown(KeyEvent.KEYCODE_ENTER, null)
+        )
+
+        // Next intentional press after debounce window triggers cleanly
+        fakeTimeMs += 350L
+        assertEquals(
+            BluetoothShutterController.Action.TRIGGER_SHUTTER,
+            bt.onKeyDown(KeyEvent.KEYCODE_CAMERA, null)
+        )
+    }
+
+    @Test
+    fun captureSettingsFormatAndRemotePatchRoundTrip() {
+        assertEquals("AUTO", CaptureSettings.formatShutter(null))
+        assertEquals("1/1000", CaptureSettings.formatShutter(1_000_000L))
+        assertEquals("1.0s", CaptureSettings.formatShutter(1_000_000_000L))
+
+        val initial = CaptureSettings()
+        val patch = JSONObject()
+            .put("engineMode", "FAST_CAMERA2_PRO")
+            .put("format", "RAW_DNG_ONLY")
+            .put("lightPreset", "MONO_3CAM")
+            .put("manualIso", 400)
+            .put("manualExposureNs", 4_000_000L)
+
+        val updated = WifiTetherServer.applyJsonToSettings(initial, patch)
+        assertEquals(EngineMode.FAST_CAMERA2_PRO, updated.engineMode)
+        assertEquals(CaptureFormat.RAW_DNG_ONLY, updated.format)
+        assertEquals(LightVendorPreset.MONO_3CAM, updated.lightPreset)
+        assertEquals(400, updated.manualIso)
+        assertEquals(4_000_000L, updated.manualExposureNs)
+
+        // Resetting back to AUTO via null/0
+        val reset = WifiTetherServer.applyJsonToSettings(
+            updated,
+            JSONObject().put("manualIso", 0).put("manualExposureNs", JSONObject.NULL)
+        )
+        assertNull(reset.manualIso)
+        assertNull(reset.manualExposureNs)
+    }
+
+    @Test
+    fun wifiTetherServerServesStudioApiAndStreamsRawDng() {
+        val tempDir = Files.createTempDirectory("pv9_test").toFile()
+        val sampleDng = File(tempDir, "PV9_20261225_001.dng").apply {
+            writeBytes(ByteArray(4096) { (it % 251).toByte() })
+        }
+
+        val freePort = ServerSocket(0).use { it.localPort }
+        var shutterTriggered = false
+        var activeSettings = CaptureSettings()
+
+        val server = WifiTetherServer(
+            port = freePort,
+            bridge = object : WifiTetherServer.ServerBridge {
+                override fun getPreviewJpeg(): ByteArray = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+                override fun triggerRemoteShutter(): Boolean {
+                    shutterTriggered = true
+                    return true
+                }
+                override fun getCurrentSettings(): CaptureSettings = activeSettings
+                override fun applyRemoteSettings(updated: CaptureSettings) {
+                    activeSettings = updated
+                }
+                override fun listMediaFiles(): List<File> = listOf(sampleDng)
+                override fun getProbeJson(): JSONObject = JSONObject().put("codename", "AOP_sprout")
+                override fun getUploadStats(): Pair<Int, Int> = 0 to 3
+            }
+        )
+
+        try {
+            assertTrue(server.start())
+
+            // 1. Check status JSON
+            val statusJson = JSONObject(URL("http://127.0.0.1:$freePort/api/status").readText())
+            assertEquals(3, statusJson.getInt("uploadSynced"))
+            assertEquals(1, statusJson.getInt("mediaCount"))
+
+            // 2. Trigger remote shutter
+            val capConn = (URL("http://127.0.0.1:$freePort/api/capture").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+            }
+            assertEquals(200, capConn.responseCode)
+            assertTrue(shutterTriggered)
+
+            // 3. Download full RAW DNG binary stream
+            val downloaded = URL("http://127.0.0.1:$freePort/media/${sampleDng.name}").readBytes()
+            assertEquals(4096, downloaded.size)
+            assertEquals(sampleDng.readBytes().toList(), downloaded.toList())
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+}
