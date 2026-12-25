@@ -656,6 +656,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			go m.state.ToggleClipRecord()
 		case "u", "U":
 			go m.state.ToggleUplink()
+		case "w", "W":
+			go m.state.OpenWebUI()
 		case "b", "B":
 			go m.state.ToggleBlackout()
 		case "o", "O":
@@ -677,6 +679,22 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (s *StudioState) OpenWebUI() {
+	s.mu.RLock()
+	h, cp := s.host, s.controlPort
+	rp := s.cfg.remotePort
+	s.mu.RUnlock()
+	target := fmt.Sprintf("http://%s:%d", h, cp)
+	if rp > 0 {
+		target = fmt.Sprintf("http://127.0.0.1:%d", rp)
+	}
+	if err := openBrowserURL(target); err != nil {
+		s.Log("WEB OPEN ERR: " + err.Error())
+	} else {
+		s.Log("WEB STUDIO -> " + target)
+	}
+}
+
 func formatDurationClock(d time.Duration) string {
 	total := int(d.Seconds())
 	if total < 0 {
@@ -688,14 +706,31 @@ func formatDurationClock(d time.Duration) string {
 	return fmt.Sprintf("%02d:%02d:%02d", hrs, mins, secs)
 }
 
+func truncText(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	if maxLen <= 1 {
+		return string(r[:maxLen])
+	}
+	return string(r[:maxLen-1]) + "…"
+}
+
 func (m tuiModel) View() string {
 	w := m.width
 	h := m.height
-	if w < 60 {
+	if w <= 0 {
 		w = 104
 	}
-	if h < 22 {
+	if h <= 0 {
 		h = 32
+	}
+	if w < 36 || h < 10 {
+		return styleYel.Render(fmt.Sprintf("AOP-09 // RESIZE TILE (%dx%d)", w, h))
 	}
 
 	s := m.state
@@ -739,48 +774,68 @@ func (m tuiModel) View() string {
 		recDot = "○"
 	}
 
-	// ── TOP SCI-FI TELEMETRY HEADER ──────────────────────────────────────────
-	title := styleTitleBadge.Render("AOP-09 // BEHOLDER ARRAY :: TELEMETRY DECK")
+	narrow := w < 96
+	compactH := h < 24
+
+	// ── RESPONSIVE SCI-FI HEADER ─────────────────────────────────────────────
+	titleStr := "AOP-09 // BEHOLDER ARRAY :: TELEMETRY DECK"
+	if w < 86 {
+		titleStr = "AOP-09 // BEHOLDER"
+	}
+	if w < 54 {
+		titleStr = "AOP-09"
+	}
+	title := styleTitleBadge.Render(titleStr)
+
 	var statePill string
 	switch {
 	case isRec:
-		statePill = " " + styleRecBadge.Render(fmt.Sprintf("%s CAPTURE %s", recDot, formatDurationClock(recElapsed)))
+		statePill = " " + styleRecBadge.Render(fmt.Sprintf("%s %s", recDot, formatDurationClock(recElapsed)))
 	case isArmed:
-		statePill = " " + styleArmedBadge.Render(fmt.Sprintf("%s SYNCING IDR", scanGlyph))
-	default:
-		statePill = ""
+		statePill = " " + styleArmedBadge.Render(fmt.Sprintf("%s IDR", scanGlyph))
 	}
 
 	var linkBadge string
-	if connected {
-		linkBadge = styleGreen.Render(fmt.Sprintf(" %s SYNC LOCK ", pulseGlyph))
-	} else {
-		linkBadge = styleYel.Render(fmt.Sprintf(" %s ACQUIRING ", scanGlyph))
+	if w >= 66 {
+		if connected {
+			linkBadge = styleGreen.Render(fmt.Sprintf(" %s SYNC ", pulseGlyph))
+		} else {
+			linkBadge = styleYel.Render(fmt.Sprintf(" %s SCAN ", scanGlyph))
+		}
 	}
 	clock := styleClockBadge.Render(time.Now().Format("15:04:05"))
-	gapW := maxInt(1, w-lipgloss.Width(title)-lipgloss.Width(statePill)-lipgloss.Width(linkBadge)-lipgloss.Width(clock))
+	usedHeader := lipgloss.Width(title) + lipgloss.Width(statePill) + lipgloss.Width(linkBadge) + lipgloss.Width(clock)
+	gapW := maxInt(1, w-usedHeader)
 	header := title + statePill + strings.Repeat(" ", gapW) + linkBadge + clock
 
-	xport := fmt.Sprintf("RF-5G (%s:%d)", host, sPort)
+	xport := fmt.Sprintf("RF-5G %s:%d", host, sPort)
 	if useUSB {
-		xport = fmt.Sprintf("USB-3.1 (%s:%d)", host, sPort)
+		xport = fmt.Sprintf("USB-3.1 :%d", sPort)
 	}
-	bridgeTxt := "BRIDGE: OFF"
+	bridgeTxt := "BRIDGE OFF"
 	if s.cfg.remotePort > 0 {
-		bridgeTxt = fmt.Sprintf("REMOTE BUS :%d", s.cfg.remotePort)
+		bridgeTxt = fmt.Sprintf("BUS :%d", s.cfg.remotePort)
 	}
-	subHeader := styleCyan.Render("LINK "+xport) + styleLabel.Render("  //  ") +
-		styleYel.Render("BUS "+strings.ToUpper(prof.ID)) + styleLabel.Render("  //  ") +
-		styleMag.Render(bridgeTxt)
+	subHeader := lipgloss.NewStyle().MaxWidth(w).Render(
+		styleCyan.Render("LINK "+xport) + styleLabel.Render(" // ") +
+			styleYel.Render(strings.ToUpper(prof.ID)) + styleLabel.Render(" // ") +
+			styleMag.Render(bridgeTxt),
+	)
 
-	// ── TWO-COLUMN SCI-FI CONTROL PANELS ─────────────────────────────────────
-	leftW := (w - 1) / 2
-	rightW := w - leftW - 1
-	innerLeft := maxInt(30, leftW-4)
-	innerRight := maxInt(30, rightW-4)
+	// ── PANEL DIMENSIONS (WIDE 2-COL vs NARROW STACKED FOR XMONAD) ───────────
+	var innerLeft, innerRight int
+	if narrow {
+		innerLeft = maxInt(30, w-4)
+		innerRight = innerLeft
+	} else {
+		leftW := (w - 1) / 2
+		rightW := w - leftW - 1
+		innerLeft = maxInt(30, leftW-4)
+		innerRight = maxInt(30, rightW-4)
+	}
 
-	engLbl := getString(cam["engineLabel"], getString(cam["engineMode"], "5-NODE FUSION"))
-	preLbl := getString(cam["lightPresetLabel"], getString(cam["lightPreset"], "LUX-5"))
+	engLbl := truncText(getString(cam["engineLabel"], getString(cam["engineMode"], "5-NODE FUSION")), maxInt(10, innerLeft-28))
+	preLbl := truncText(getString(cam["lightPresetLabel"], getString(cam["lightPreset"], "LUX-5")), maxInt(10, innerLeft-28))
 	isoVal := int(getFloat(cam["manualIso"], 0))
 	isoStr := "AUTO"
 	if isoVal > 0 {
@@ -822,16 +877,16 @@ func (m tuiModel) View() string {
 
 	blkOn := getBool(tether["oledBlackout"], blkLocal)
 	rawOnly := getBool(tether["rawOffloadOnly"], rawLocal)
-	oledLine := styleYel.Render("PANEL ACTIVE")
+	oledLine := styleYel.Render("ACTIVE")
 	if blkOn {
-		oledLine = styleGreen.Render("DARKENED 0W")
+		oledLine = styleGreen.Render("DARK 0W")
 	}
-	rawLine := styleVal.Render(fmt.Sprintf("LOCAL (%d)", int(getFloat(st["mediaCount"], 0))))
+	rawLine := styleVal.Render(fmt.Sprintf("LOCAL(%d)", int(getFloat(st["mediaCount"], 0))))
 	if rawOnly {
-		rawLine = styleCyan.Render(fmt.Sprintf("NVME DIRECT (%d)", rawSaved))
+		rawLine = styleCyan.Render(fmt.Sprintf("NVME(%d)", rawSaved))
 	}
 
-	// Animated 5-Node Hexagonal Optical Array Diagram
+	// Animated 5-Node Optical Array Diagram (adapts to narrow XMonad columns)
 	nStyle := styleCyan
 	coreStyle := styleMag
 	if firing {
@@ -850,22 +905,27 @@ func (m tuiModel) View() string {
 	} else if isRec {
 		nodeGlyph = "◈"
 	}
-	arrayDiagram := []string{
-		"    " + nStyle.Render("["+nodeGlyph+" M1]") + styleLabel.Render("─────") + nStyle.Render("["+nodeGlyph+" M2]") + "   " + styleLabel.Render("CORE ") + styleCyan.Render(engLbl),
-		"       " + styleLabel.Render("╲   ") + coreStyle.Render("("+pulseGlyph+" LUX)") + styleLabel.Render("   ╱") + "      " + styleLabel.Render("MATX ") + styleMag.Render(preLbl),
-		"    " + nStyle.Render("["+nodeGlyph+" R1]") + styleLabel.Render("─") + nStyle.Render("["+nodeGlyph+" M3]") + styleLabel.Render("─") + nStyle.Render("["+nodeGlyph+" R2]") + "   " + styleLabel.Render("GAIN ") + styleVal.Render(fmt.Sprintf("%s // %s", isoStr, expStr)),
-	}
 
-	leftLines := []string{
-		styleMag.Render("▸ SENSOR ARRAY // LUX CAPACITOR"),
+	barW := minInt(14, maxInt(6, innerLeft-24))
+	var leftLines []string
+	leftLines = append(leftLines, styleMag.Render("▸ SENSOR ARRAY // LUX CAPACITOR"))
+	if innerLeft >= 44 && !compactH {
+		leftLines = append(leftLines,
+			"  "+nStyle.Render("["+nodeGlyph+" M1]")+styleLabel.Render("───")+nStyle.Render("["+nodeGlyph+" M2]")+"  "+styleLabel.Render("CORE ")+styleCyan.Render(engLbl),
+			"    "+styleLabel.Render("╲ ")+coreStyle.Render("("+pulseGlyph+" LUX)")+styleLabel.Render(" ╱")+"    "+styleLabel.Render("MATX ")+styleMag.Render(preLbl),
+			"  "+nStyle.Render("["+nodeGlyph+" R1]")+styleLabel.Render("─")+nStyle.Render("["+nodeGlyph+" M3]")+styleLabel.Render("─")+nStyle.Render("["+nodeGlyph+" R2]")+"  "+styleLabel.Render("GAIN ")+styleVal.Render(fmt.Sprintf("%s // %s", isoStr, expStr)),
+			"",
+		)
+	} else {
+		leftLines = append(leftLines,
+			nStyle.Render(fmt.Sprintf("[%s M1 M2 M3 R1 R2]", nodeGlyph))+" "+coreStyle.Render("("+pulseGlyph+" LUX)"),
+			styleLabel.Render("GAIN ")+styleVal.Render(fmt.Sprintf("%s // %s", isoStr, expStr))+"  "+styleMag.Render(preLbl),
+		)
 	}
-	leftLines = append(leftLines, arrayDiagram...)
 	leftLines = append(leftLines,
-		"",
-		styleLabel.Render("CELL    ")+batStyle.Render("["+makeBar(batRatio, 14)+"] "+batStr),
-		styleLabel.Render("THERMAL ")+tempStyle.Render("["+makeBar(tempRatio, 14)+"] "+tempStr),
-		"",
-		styleLabel.Render("DISPLAY ")+oledLine+styleLabel.Render("   SINK ")+rawLine,
+		styleLabel.Render("CELL ")+batStyle.Render("["+makeBar(batRatio, barW)+"] "+batStr),
+		styleLabel.Render("TEMP ")+tempStyle.Render("["+makeBar(tempRatio, barW)+"] "+tempStr),
+		styleLabel.Render("OLED ")+oledLine+styleLabel.Render("  SINK ")+rawLine,
 	)
 
 	leftBorderColor := colCyan
@@ -879,16 +939,17 @@ func (m tuiModel) View() string {
 		Width(innerLeft).
 		Render(strings.Join(leftLines, "\n"))
 
+	// ── RIGHT / UPLINK PANE ──────────────────────────────────────────────────
 	var streamBadge string
 	switch {
 	case isRec:
-		streamBadge = styleRed.Render(fmt.Sprintf("%s ARCHIVING  %s %dx%d@%d  [%s]", recDot, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS, formatDurationClock(recElapsed)))
+		streamBadge = styleRed.Render(fmt.Sprintf("%s ARCHIVING %s %dx%d@%d [%s]", recDot, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS, formatDurationClock(recElapsed)))
 	case isArmed:
-		streamBadge = styleYel.Render(fmt.Sprintf("%s ARCHIVE ARMED :: SYNCING KEYFRAME", scanGlyph))
+		streamBadge = styleYel.Render(fmt.Sprintf("%s ARCHIVE ARMED :: SYNCING IDR", scanGlyph))
 	case live:
-		streamBadge = styleCyan.Render(fmt.Sprintf("%s MONITOR LIVE  %s %dx%d@%d  (STANDBY)", pulseGlyph, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS))
+		streamBadge = styleCyan.Render(fmt.Sprintf("%s LIVE %s %dx%d@%d (STANDBY)", pulseGlyph, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS))
 	default:
-		streamBadge = styleLabel.Render("○ IDLE — [U] UPLINK  /  [R] ARCHIVE")
+		streamBadge = styleLabel.Render("○ IDLE — [U] UPLINK / [R] REC")
 	}
 
 	drops := int64(getFloat(tether["droppedVideoFrames"], 0))
@@ -901,10 +962,9 @@ func (m tuiModel) View() string {
 		dropTxt = fmt.Sprintf("%d DROP", drops)
 	}
 
-	waveW := maxInt(20, innerRight-2)
+	waveW := maxInt(16, innerRight-2)
 	wTop, wMid, wBot := makeWaveform3Row(hist, math.Max(float64(prof.Bitrate)*1.1, 15.0), waveW)
 
-	// Ambient waveform palette shift: cool Cyan/Magenta/Violet in Standby -> warm Crimson/Magenta/Amber while Archiving
 	waveTopStyle, waveMidStyle, waveBotStyle := styleCyan, styleMag, styleVio
 	rightBorderColor := colMagenta
 	if isRec {
@@ -914,109 +974,139 @@ func (m tuiModel) View() string {
 
 	led := func(on bool, lbl string, activeStyle lipgloss.Style) string {
 		if on {
-			return activeStyle.Render("● " + lbl)
+			return activeStyle.Render("●" + lbl)
 		}
-		return styleLabel.Render("○ " + lbl)
+		return styleLabel.Render("○" + lbl)
 	}
 	var mkvInfo string
 	switch {
 	case isRec:
-		mkvInfo = styleLabel.Render("ARCHIVE ") + styleRed.Render(fmt.Sprintf("● WRITING %s (%s)", lastMkv, formatDurationClock(recElapsed)))
+		mkvInfo = styleLabel.Render("CLIP ") + styleRed.Render(truncText(fmt.Sprintf("● %s (%s)", lastMkv, formatDurationClock(recElapsed)), innerRight-6))
 	case lastMkv != "":
-		mkvInfo = styleLabel.Render("ARCHIVE ") + styleGreen.Render(fmt.Sprintf("✓ SAVED %s (clips:%d)", lastMkv, clipCount))
+		mkvInfo = styleLabel.Render("CLIP ") + styleGreen.Render(truncText(fmt.Sprintf("✓ %s (#%d)", lastMkv, clipCount), innerRight-6))
 	default:
-		mkvInfo = styleLabel.Render("ARCHIVE ") + styleLabel.Render("STANDBY — PRESS [R] TO START CLIP")
+		mkvInfo = styleLabel.Render("CLIP ") + styleLabel.Render("STANDBY — [R] TO RECORD")
 	}
 
-	rightContent := strings.Join([]string{
+	rightLines := []string{
 		styleCyan.Render("▸ OPTICAL UPLINK // NVDEC-2000"),
 		streamBadge,
-		styleLabel.Render("FLOW    ") + styleGreen.Render(fmt.Sprintf("%5.1f Mbps", curMbps)) +
-			styleLabel.Render(fmt.Sprintf(" / %dM  ", tgtMbps)) + styleVal.Render(fmt.Sprintf("%.1f Hz", curFPS)) +
-			styleLabel.Render("  ") + dropStyle.Render(dropTxt),
-		styleLabel.Render("VOLUME  ") + styleCyan.Render(fmt.Sprintf("%d pkts  //  %s  //  Q:%d", vFrames, formatBytes(totBytes), relQ)),
-		waveTopStyle.Render(wTop),
-		waveMidStyle.Render(wMid),
-		waveBotStyle.Render(wBot),
-		led(monOn, "NVDEC", styleGreen) + "  " + led(isRec, "CAPTURE", styleRed) + "  " +
-			led(s.cfg.rawOutDir != "", "NVME", styleCyan) + "  " + led(s.cfg.v4l2 != "", "V4L2", styleGreen) + "  " +
-			led(s.cfg.remotePort > 0, "BRIDGE", styleMag),
+		styleLabel.Render("FLOW ") + styleGreen.Render(fmt.Sprintf("%.1fM", curMbps)) +
+			styleLabel.Render(fmt.Sprintf("/%dM ", tgtMbps)) + styleVal.Render(fmt.Sprintf("%.0fHz ", curFPS)) +
+			dropStyle.Render(dropTxt),
+		styleLabel.Render("DATA ") + styleCyan.Render(fmt.Sprintf("%d pkts // %s // Q:%d", vFrames, formatBytes(totBytes), relQ)),
+	}
+	if compactH {
+		rightLines = append(rightLines, waveMidStyle.Render(makeSparkline(hist, math.Max(float64(prof.Bitrate)*1.1, 15.0), waveW)))
+	} else {
+		rightLines = append(rightLines,
+			waveTopStyle.Render(wTop),
+			waveMidStyle.Render(wMid),
+			waveBotStyle.Render(wBot),
+		)
+	}
+	rightLines = append(rightLines,
+		led(monOn, "NVDEC", styleGreen)+" "+led(isRec, "REC", styleRed)+" "+
+			led(s.cfg.rawOutDir != "", "NVME", styleCyan)+" "+led(s.cfg.v4l2 != "", "V4L2", styleGreen)+" "+
+			led(s.cfg.remotePort > 0, "BRG", styleMag),
 		mkvInfo,
-	}, "\n")
+	)
 
 	rightPane := lipgloss.NewStyle().
 		Border(lipgloss.DoubleBorder()).
 		BorderForeground(rightBorderColor).
 		Padding(0, 1).
 		Width(innerRight).
-		Render(rightContent)
+		Render(strings.Join(rightLines, "\n"))
 
-	topRow := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane)
+	var mainBody string
+	if narrow {
+		mainBody = lipgloss.JoinVertical(lipgloss.Left, rightPane, leftPane)
+	} else {
+		mainBody = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane)
+	}
 
-	// ── SYSTEM BUS LOG STREAM ────────────────────────────────────────────────
-	topH := lipgloss.Height(topRow)
-	logLinesCap := maxInt(3, h-topH-7)
-	startIdx := maxInt(0, len(logs)-logLinesCap)
-	var renderedLogs []string
-	renderedLogs = append(renderedLogs, styleYel.Render("▸ SYSTEM BUS // EVENT STREAM"))
-	for _, line := range logs[startIdx:] {
-		if len(line) > w-6 {
-			line = line[:w-6]
-		}
-		switch {
-		case strings.Contains(line, "ARCHIVE STARTED"):
-			renderedLogs = append(renderedLogs, styleRed.Render(line))
-		case strings.Contains(line, "ARCHIVE FINALIZED") || strings.Contains(line, "RAW16") || strings.Contains(line, "SHUTTER"):
-			renderedLogs = append(renderedLogs, styleGreen.Render(line))
-		case strings.Contains(line, "ERR") || strings.Contains(line, "FAIL"):
-			renderedLogs = append(renderedLogs, styleRed.Render(line))
-		case strings.Contains(line, "HAL ::") || strings.Contains(line, "ASIC"):
-			renderedLogs = append(renderedLogs, styleMag.Render(line))
-		case strings.Contains(line, "LOCKED") || strings.Contains(line, "ONLINE") || strings.Contains(line, "LIVE"):
-			renderedLogs = append(renderedLogs, styleCyan.Render(line))
-		default:
-			renderedLogs = append(renderedLogs, styleVal.Render(line))
-		}
-	}
-	for len(renderedLogs) < logLinesCap+1 {
-		renderedLogs = append(renderedLogs, "")
-	}
-	logBorderColor := colViolet
-	if isRec {
-		logBorderColor = colRed
-	}
-	logPane := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(logBorderColor).
-		Padding(0, 1).
-		Width(maxInt(40, w-2)).
-		Render(strings.Join(renderedLogs, "\n"))
-
-	// ── SCI-FI COMMAND KEYCAPS ───────────────────────────────────────────────
-	recKeyLabel := "START REC"
+	// ── FOOTER KEYCAP BAR (RESPONSIVE 1 OR 2 LINES) ──────────────────────────
+	recKeyLabel := "REC"
 	recKeyStyle := styleKeycapYellow
 	if isRec || isArmed {
-		recKeyLabel = "STOP REC"
+		recKeyLabel = "STOP"
 		recKeyStyle = styleRecBadge
 	}
-	k1 := strings.Join([]string{
+	k1 := lipgloss.NewStyle().MaxWidth(w).Render(strings.Join([]string{
 		recKeyStyle.Render("R") + " " + recKeyLabel,
-		styleKeycapYellow.Render("SPACE") + " PULSE",
-		styleKeycapYellow.Render("U") + " UPLINK",
+		styleKeycapYellow.Render("SPC") + " PULSE",
+		styleKeycapYellow.Render("U") + " LINK",
 		styleKeycapYellow.Render("B") + " DARK",
-		styleKeycapYellow.Render("O") + " NVME",
-		styleKeycapYellow.Render("M") + " MONITOR",
+		styleKeycapYellow.Render("M") + " MON",
+		styleKeycapYellow.Render("W") + " WEB",
 		styleKeycapYellow.Render("P") + " BUS",
-	}, "  ")
-	k2 := strings.Join([]string{
+	}, " "))
+	k2 := lipgloss.NewStyle().MaxWidth(w).Render(strings.Join([]string{
+		styleKeycapCyan.Render("O") + " NVME",
 		styleKeycapCyan.Render("I") + " GAIN",
 		styleKeycapCyan.Render("S") + " GATE",
 		styleKeycapCyan.Render("E") + " CORE",
-		styleKeycapCyan.Render("A") + " MATRIX",
+		styleKeycapCyan.Render("A") + " MATX",
 		styleKeycapCyan.Render("Q") + " HALT",
-	}, "  ")
+	}, " "))
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, subHeader, topRow, logPane, k1, k2)
+	footerLines := 2
+	if h < 18 {
+		footerLines = 1
+	}
+
+	// ── SYSTEM BUS LOG STREAM (ONLY SHOWN WHEN HEIGHT ALLOWS) ────────────────
+	usedH := 2 + lipgloss.Height(mainBody) + footerLines
+	remH := h - usedH
+	sections := []string{header, subHeader, mainBody}
+
+	if remH >= 4 {
+		logLinesCap := maxInt(1, remH-3)
+		startIdx := maxInt(0, len(logs)-logLinesCap)
+		var renderedLogs []string
+		renderedLogs = append(renderedLogs, styleYel.Render("▸ SYSTEM BUS // EVENT STREAM"))
+		for _, line := range logs[startIdx:] {
+			line = truncText(line, maxInt(10, w-6))
+			switch {
+			case strings.Contains(line, "ARCHIVE STARTED"):
+				renderedLogs = append(renderedLogs, styleRed.Render(line))
+			case strings.Contains(line, "ARCHIVE FINALIZED") || strings.Contains(line, "RAW16") || strings.Contains(line, "SHUTTER"):
+				renderedLogs = append(renderedLogs, styleGreen.Render(line))
+			case strings.Contains(line, "ERR") || strings.Contains(line, "FAIL"):
+				renderedLogs = append(renderedLogs, styleRed.Render(line))
+			case strings.Contains(line, "HAL ::") || strings.Contains(line, "ASIC"):
+				renderedLogs = append(renderedLogs, styleMag.Render(line))
+			case strings.Contains(line, "LOCKED") || strings.Contains(line, "ONLINE") || strings.Contains(line, "LIVE") || strings.Contains(line, "WEB STUDIO"):
+				renderedLogs = append(renderedLogs, styleCyan.Render(line))
+			default:
+				renderedLogs = append(renderedLogs, styleVal.Render(line))
+			}
+		}
+		for len(renderedLogs) < logLinesCap+1 {
+			renderedLogs = append(renderedLogs, "")
+		}
+		logBorderColor := colViolet
+		if isRec {
+			logBorderColor = colRed
+		}
+		logPane := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(logBorderColor).
+			Padding(0, 1).
+			Width(maxInt(32, w-4)).
+			Render(strings.Join(renderedLogs, "\n"))
+		sections = append(sections, logPane)
+	}
+
+	sections = append(sections, k1)
+	if footerLines == 2 {
+		sections = append(sections, k2)
+	}
+
+	return lipgloss.NewStyle().MaxWidth(w).MaxHeight(h).Render(
+		lipgloss.JoinVertical(lipgloss.Left, sections...),
+	)
 }
 
 func makeWaveform3Row(vals []float64, maxVal float64, width int) (string, string, string) {

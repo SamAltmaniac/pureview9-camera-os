@@ -183,7 +183,7 @@ let
 
     postInstall = ''
       wrapProgram "$out/bin/pureview-tui" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}"
+        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv pkgs.xdg-utils ]}"
     '';
 
     meta = with lib; {

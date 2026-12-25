@@ -574,3 +574,10 @@ func httpJSON(client *http.Client, method, endpoint string, payload any) (map[st
 	}
 	return out, nil
 }
+
+func openBrowserURL(targetURL string) error {
+	cmd := exec.Command("xdg-open", targetURL)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Start()
+}
