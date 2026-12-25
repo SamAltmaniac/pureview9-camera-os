@@ -163,6 +163,16 @@ class PureViewApplianceUnitTest {
                 assertEquals(au.pureview.appliance.stream.Pv9sProtocol.TYPE_RAW_DNG, p3.type)
                 assertEquals(123456789L, p3.timestampNs)
                 assertEquals(fakeDng.toList(), p3.payload.toList())
+
+                val tmpLri = File.createTempFile("pv9_test_", ".lri").apply {
+                    writeBytes("LELR".toByteArray() + ByteArray(2048) { (it % 173).toByte() })
+                }
+                assertTrue(server.publishLightLriFile(tmpLri, timestampNs = 987654321L, deleteAfterSend = true))
+                val p4 = au.pureview.appliance.stream.Pv9sProtocol.readPacket(inp)!!
+                assertEquals(au.pureview.appliance.stream.Pv9sProtocol.TYPE_LIGHT_LRI, p4.type)
+                assertEquals(987654321L, p4.timestampNs)
+                assertEquals(2052, p4.payload.size)
+                assertEquals("LELR", String(p4.payload, 0, 4))
             }
             assertEquals(
                 au.pureview.appliance.stream.TetherVideoEncoder.TransportProfile.WIFI_5G,

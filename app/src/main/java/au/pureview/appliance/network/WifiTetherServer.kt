@@ -54,6 +54,7 @@ class WifiTetherServer(
         fun getDeviceHealthJson(): JSONObject = JSONObject()
         fun toggleTetherRecording(): JSONObject = getTetherStreamStatus()
         fun toggleOledBlackout(): Boolean = false
+        fun launchStockFiveCamera(): Boolean = false
     }
 
     private val running = AtomicBoolean(false)
@@ -220,6 +221,11 @@ class WifiTetherServer(
             method == "POST" && path == "/api/capture" -> {
                 val ok = bridge.triggerRemoteShutter()
                 writeJsonResponse(out, if (ok) 200 else 500, JSONObject().put("triggered", ok))
+            }
+
+            method == "POST" && path == "/api/launch-5cam" -> {
+                val ok = bridge.launchStockFiveCamera()
+                writeJsonResponse(out, if (ok) 200 else 404, JSONObject().put("launched", ok))
             }
 
             method == "POST" && path == "/api/settings" -> {

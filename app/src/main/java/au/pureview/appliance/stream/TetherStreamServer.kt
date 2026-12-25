@@ -87,7 +87,9 @@ class TetherStreamServer(
     private val bytesSent = AtomicLong(0L)
     private val framesSent = AtomicLong(0L)
     private val rawFramesSent = AtomicLong(0L)
+    private val lriFramesSent = AtomicLong(0L)
     private val droppedVideoFrames = AtomicLong(0L)
+    private val fileCleanupRefs = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
 
     @Volatile
     private var configuredVideoQueueCapacity: Int = 60
@@ -110,6 +112,7 @@ class TetherStreamServer(
     fun getTotalBytesSent(): Long = bytesSent.get()
     fun getVideoFramesSent(): Long = framesSent.get()
     fun getRawFramesSent(): Long = rawFramesSent.get()
+    fun getLriFramesSent(): Long = lriFramesSent.get()
     fun getDroppedVideoFrames(): Long = droppedVideoFrames.get()
 
     fun getMaxReliableQueueDepth(): Int = clients.maxOfOrNull { it.reliableQueue.size } ?: 0
@@ -235,6 +238,41 @@ class TetherStreamServer(
         return true
     }
 
+    /**
+     * Streams a staged 5-camera Light `.lri` file directly from disk in 256 KB chunks over the
+     * lossless `reliableQueue`. If [deleteAfterSend] is true, the staged file is deleted once all
+     * active tethered clients finish receiving it (0 bytes left on phone storage).
+     */
+    fun publishLightLriFile(
+        file: java.io.File,
+        timestampNs: Long,
+        deleteAfterSend: Boolean = false
+    ): Boolean {
+        val activeClients = clients.filter { it.alive.get() }
+        if (activeClients.isEmpty()) return false
+        val len = file.length()
+        if (len <= 0L || len > Pv9sProtocol.MAX_PAYLOAD_BYTES.toLong()) return false
+
+        val pkt = Pv9sProtocol.Packet(
+            type = Pv9sProtocol.TYPE_LIGHT_LRI,
+            streamId = 0,
+            flags = 0,
+            timestampNs = timestampNs,
+            sequence = seqGen.incrementAndGet(),
+            payload = ByteArray(0),
+            sourceFile = file,
+            fileLength = len.toInt()
+        )
+        if (deleteAfterSend) {
+            fileCleanupRefs[file.absolutePath] = AtomicInteger(activeClients.size)
+        }
+        lriFramesSent.incrementAndGet()
+        for (c in activeClients) {
+            c.enqueueReliable(pkt)
+        }
+        return true
+    }
+
     fun publishGyroBatch(csvBytes: ByteArray, timestampNs: Long) {
         if (clients.isEmpty()) return
         val pkt = Pv9sProtocol.Packet(
@@ -275,17 +313,43 @@ class TetherStreamServer(
             val out = BufferedOutputStream(session.socket.getOutputStream(), 512 * 1024)
             while (running.get() && session.alive.get() && !session.socket.isClosed) {
                 val pkt = session.takeNext()
-                Pv9sProtocol.writePacket(
-                    out = out,
-                    type = pkt.type,
-                    streamId = pkt.streamId,
-                    flags = pkt.flags,
-                    timestampNs = pkt.timestampNs,
-                    sequence = pkt.sequence,
-                    payload = pkt.payload
-                )
-                out.flush()
-                bytesSent.addAndGet((Pv9sProtocol.HEADER_SIZE + pkt.payload.size).toLong())
+                val srcFile = pkt.sourceFile
+                if (srcFile != null) {
+                    try {
+                        Pv9sProtocol.writeFilePacket(
+                            out = out,
+                            type = pkt.type,
+                            streamId = pkt.streamId,
+                            flags = pkt.flags,
+                            timestampNs = pkt.timestampNs,
+                            sequence = pkt.sequence,
+                            file = srcFile,
+                            expectedLen = pkt.fileLength
+                        )
+                        out.flush()
+                        bytesSent.addAndGet((Pv9sProtocol.HEADER_SIZE + pkt.fileLength).toLong())
+                    } finally {
+                        val ref = fileCleanupRefs[srcFile.absolutePath]
+                        if (ref != null && ref.decrementAndGet() <= 0) {
+                            fileCleanupRefs.remove(srcFile.absolutePath)
+                            try {
+                                srcFile.delete()
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                } else {
+                    Pv9sProtocol.writePacket(
+                        out = out,
+                        type = pkt.type,
+                        streamId = pkt.streamId,
+                        flags = pkt.flags,
+                        timestampNs = pkt.timestampNs,
+                        sequence = pkt.sequence,
+                        payload = pkt.payload
+                    )
+                    out.flush()
+                    bytesSent.addAndGet((Pv9sProtocol.HEADER_SIZE + pkt.payload.size).toLong())
+                }
             }
         } catch (_: Exception) {
             // Client disconnected or interrupted

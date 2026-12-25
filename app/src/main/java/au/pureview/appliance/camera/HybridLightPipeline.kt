@@ -9,28 +9,33 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Hybrid 5-Camera Light Lux Capacitor Pipeline & DNG Hot-Folder Watcher.
+ * Hybrid 5-Camera Light Lux Capacitor Pipeline, `.lri` Interceptor & DNG Hot-Folder Watcher.
  *
- * Why this exists:
- *  On a locked-bootloader Nokia 9 PureView, if certain Light ASIC fusion commands are gated
- *  to `com.hmdglobal.camera2`'s privileged UID, this pipeline lets PureView9 Camera Appliance
- *  act as a responsive wrapper + background DNG offload workstation:
- *   1. Launches the stock 5-camera Light engine (`com.hmdglobal.camera2`) on demand.
- *   2. Watches `/sdcard/DCIM/Camera` and `/sdcard/DCIM/PureView` in the background as the
- *      Light ASIC + Hexagon DSP + Adreno GPU finish their 4-15 second 240MP DNG fusion.
- *   3. Waits for `.dng` / `.jpg` file size stabilization, computes histograms, indexes the shot
- *      into our Wi-Fi Photo Server gallery, and queues immediate wireless PC/NAS upload.
+ * On Nokia 9 PureView (`AOP_sprout`), when `com.hmdglobal.camera2` fires a 5-camera shot it writes
+ * an 80–120 MB `.lri` (Light Raw Image) container holding all 5 simultaneous raw 10-bit sensors
+ * (3× Mono + 2× RGB + per-lens 3D optical calibration) to `/sdcard/DCIM/Camera/IMG_*.lri`, submits
+ * it to `co.light.lightprocessingservice`, and deletes the `.lri` ~9–10 seconds later (`Delete LRI true`).
+ *
+ * This watcher:
+ *  1. Aggressively intercepts `.lri` files (via `CLOSE_WRITE` + 450 ms poller) and fast-stages them
+ *     into `/sdcard/PureViewAppliance/lri_stage/` (~0.3s on UFS 2.1) before the phone deletes them.
+ *  2. Emits [IngestListener.onLightLriIntercepted] so [MainActivity] immediately streams the `.lri`
+ *     over USB-C/Wi-Fi (`PV9S TYPE_LIGHT_LRI`) to the NixOS RTX 2000 GPU and deletes the phone copy.
+ *  3. Continues watching `/sdcard/DCIM/Camera` & `/sdcard/DCIM/PureView` for stabilized `.dng` & `.jpg`.
  */
 class HybridLightPipeline(private val context: Context) {
 
     interface IngestListener {
         fun onBackgroundMediaIngested(file: File, isRawDng: Boolean, histogram64: IntArray?)
+        fun onLightLriIntercepted(stagedFile: File, originalName: String, sizeBytes: Long) {}
     }
 
     var listener: IngestListener? = null
@@ -38,7 +43,11 @@ class HybridLightPipeline(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val seenFiles = ConcurrentHashMap<String, Long>()
     private val pendingSizes = ConcurrentHashMap<String, Long>()
+    private val seenLri = ConcurrentHashMap<String, Long>()
+    private val pendingLriSizes = ConcurrentHashMap<String, Long>()
+
     private var executor: ScheduledExecutorService? = null
+    private var lriExecutor: ScheduledExecutorService? = null
     private val observers = mutableListOf<FileObserver>()
 
     val watchedDirectories: List<File> by lazy {
@@ -49,26 +58,43 @@ class HybridLightPipeline(private val context: Context) {
         )
     }
 
+    val lriStageDir: File by lazy {
+        File(
+            Environment.getExternalStorageDirectory(),
+            "PureViewAppliance/lri_stage"
+        ).apply { mkdirs() }
+    }
+
     fun startWatching() {
         if (executor != null) return
-        // Snapshot already-existing files so we only ingest newly written shots
         val nowCutoff = System.currentTimeMillis() - 2_000L
         for (dir in watchedDirectories) {
             dir.listFiles()?.forEach { f ->
                 if (f.isFile && f.lastModified() <= nowCutoff) {
-                    seenFiles[f.absolutePath] = f.length()
+                    if (f.name.endsWith(".lri", ignoreCase = true)) {
+                        seenLri[f.absolutePath] = f.length()
+                    } else {
+                        seenFiles[f.absolutePath] = f.length()
+                    }
                 }
             }
             @Suppress("DEPRECATION")
             val obs = object : FileObserver(
                 dir.absolutePath,
-                CLOSE_WRITE or MOVED_TO
+                CLOSE_WRITE or MOVED_TO or CREATE
             ) {
                 override fun onEvent(event: Int, path: String?) {
                     if (path == null) return
                     val lower = path.lowercase()
-                    if (lower.endsWith(".dng") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
-                        scheduleStabilizationCheck()
+                    when {
+                        lower.endsWith(".lri") -> {
+                            val immediate = (event and (CLOSE_WRITE or MOVED_TO)) != 0
+                            scheduleLriCheck(delayMs = if (immediate) 120L else 450L)
+                        }
+                        (event and (CLOSE_WRITE or MOVED_TO)) != 0 &&
+                            (lower.endsWith(".dng") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")) -> {
+                            scheduleStabilizationCheck()
+                        }
                     }
                 }
             }
@@ -76,10 +102,16 @@ class HybridLightPipeline(private val context: Context) {
             observers.add(obs)
         }
 
+        // Dedicated fast 450ms poller for transient 5-camera .lri files (deleted by stock service after ~9s)
+        lriExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "PureViewLriInterceptor").apply { isDaemon = true }
+        }.also { exec ->
+            exec.scheduleWithFixedDelay({ scanForLightLriFiles() }, 450L, 450L, TimeUnit.MILLISECONDS)
+        }
+
         executor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "PureViewDngHotFolder").apply { isDaemon = true }
         }.also { exec ->
-            // Periodic 2.5s scan guarantees detection even across FUSE mount boundaries
             exec.scheduleWithFixedDelay({ scanWatchedFolders() }, 2L, 2L, TimeUnit.SECONDS)
         }
     }
@@ -91,12 +123,85 @@ class HybridLightPipeline(private val context: Context) {
             } catch (_: Throwable) {}
         }
         observers.clear()
+        lriExecutor?.shutdownNow()
+        lriExecutor = null
         executor?.shutdownNow()
         executor = null
     }
 
+    private fun scheduleLriCheck(delayMs: Long) {
+        lriExecutor?.schedule({ scanForLightLriFiles() }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
     private fun scheduleStabilizationCheck() {
         executor?.schedule({ scanWatchedFolders() }, 600L, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Intercepts transient Light `.lri` 5-sensor raw containers in `/sdcard/DCIM/Camera` before
+     * `co.light.lightprocessingservice` deletes them (`Delete LRI true`), copying to `lri_stage/`.
+     */
+    private fun scanForLightLriFiles() {
+        for (dir in watchedDirectories) {
+            val files = dir.listFiles() ?: continue
+            for (f in files) {
+                if (!f.isFile) continue
+                val lower = f.name.lowercase()
+                if (!lower.endsWith(".lri")) continue
+
+                val path = f.absolutePath
+                val size = f.length()
+                // Ignore empty/header-only files still starting write
+                if (size < 512 * 1024L) continue
+                if (seenLri[path] == size) continue
+
+                val prev = pendingLriSizes[path]
+                if (prev == null || prev != size) {
+                    pendingLriSizes[path] = size
+                    continue
+                }
+
+                // Size stabilized across two 450ms checks (or CLOSE_WRITE); grab it immediately!
+                pendingLriSizes.remove(path)
+                seenLri[path] = size
+
+                val staged = copyLriToStage(f)
+                if (staged != null) {
+                    val stagedLen = staged.length()
+                    Log.i(TAG, "Intercepted 5-cam Light LRI: ${f.name} (${stagedLen / (1024 * 1024)} MB) -> ${staged.name}")
+                    mainHandler.post {
+                        listener?.onLightLriIntercepted(staged, f.name, stagedLen)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun copyLriToStage(src: File): File? {
+        lriStageDir.mkdirs()
+        val tmp = File(lriStageDir, ".${src.name}.copy")
+        val dst = File(lriStageDir, src.name)
+        return try {
+            val buf = ByteArray(1024 * 1024) // 1 MB sequential buffer (~0.3s on UFS 2.1)
+            FileInputStream(src).use { fis ->
+                FileOutputStream(tmp).use { fos ->
+                    while (true) {
+                        val n = fis.read(buf)
+                        if (n <= 0) break
+                        fos.write(buf, 0, n)
+                    }
+                    fos.fd.sync()
+                }
+            }
+            if (dst.exists()) dst.delete()
+            if (tmp.renameTo(dst)) dst else tmp
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed staging LRI ${src.name} (may have been deleted early): ${e.message}")
+            try {
+                tmp.delete()
+            } catch (_: Throwable) {}
+            null
+        }
     }
 
     private fun scanWatchedFolders() {
@@ -119,12 +224,10 @@ class HybridLightPipeline(private val context: Context) {
 
                 val prevPending = pendingSizes[path]
                 if (prevPending == null || prevPending != size) {
-                    // File is still being flushed by Light ASIC / DngCreator; check again next tick
                     pendingSizes[path] = size
                     continue
                 }
 
-                // File size stabilized! Mark ingested.
                 pendingSizes.remove(path)
                 seenFiles[path] = size
 
@@ -176,13 +279,15 @@ class HybridLightPipeline(private val context: Context) {
         return STOCK_CAMERA_PACKAGES.any { pm.getLaunchIntentForPackage(it) != null }
     }
 
-    /** Lists all captured DNGs & JPEGs across `/sdcard/DCIM/PureView` and `/sdcard/DCIM/Camera`, newest first. */
+    /** Lists captured DNGs, JPEGs, and any staged `.lri` containers, newest first. */
     fun listRecentCaptures(limit: Int = 120): List<File> {
-        return watchedDirectories
+        val dirs = watchedDirectories + listOf(lriStageDir)
+        return dirs
             .flatMap { dir ->
                 dir.listFiles()?.filter { f ->
-                    f.isFile && f.length() > 0 &&
+                    f.isFile && f.length() > 0 && !f.name.startsWith(".") &&
                         (f.name.endsWith(".dng", true) ||
+                            f.name.endsWith(".lri", true) ||
                             f.name.endsWith(".jpg", true) ||
                             f.name.endsWith(".jpeg", true))
                 }.orEmpty()

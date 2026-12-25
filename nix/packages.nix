@@ -193,6 +193,30 @@ let
     };
   };
 
+  pureview-lri-inspect = stdenv.mkDerivation {
+    pname = "pureview-lri-inspect";
+    version = "1.0.0";
+    inherit src;
+
+    nativeBuildInputs = [ makeWrapper ];
+    dontBuild = true;
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/libexec/pureview-lri" "$out/bin"
+      install -m 0755 tools/lri/inspect_lri.py "$out/libexec/pureview-lri/inspect_lri.py"
+      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-lri-inspect" \
+        --add-flags "$out/libexec/pureview-lri/inspect_lri.py"
+      runHook postInstall
+    '';
+
+    meta = with lib; {
+      description = "Inspector for Nokia 9 PureView Light .lri (LELR) 5-camera raw containers";
+      platforms = platforms.linux;
+      mainProgram = "pureview-lri-inspect";
+    };
+  };
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -203,10 +227,11 @@ let
       pureview-dng-receiver
       pureview-stream-rx
       pureview-tui
+      pureview-lri-inspect
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
+      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, LRI inspector, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -221,6 +246,7 @@ in
     pureview-dng-receiver
     pureview-stream-rx
     pureview-tui
+    pureview-lri-inspect
     pureview9-tools
     ;
 }

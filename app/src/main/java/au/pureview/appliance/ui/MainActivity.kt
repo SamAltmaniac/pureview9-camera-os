@@ -157,6 +157,17 @@ class MainActivity : Activity() {
                 runOnUiThread { setOledBlackout(next) }
                 return next
             }
+            override fun launchStockFiveCamera(): Boolean {
+                var ok = false
+                runOnUiThread {
+                    ok = hybridPipeline.launchStockFiveCameraEngine()
+                    if (ok) {
+                        txtStatusHud.text = "Stock 5-Cam launched — LRI + DNG interceptor armed"
+                        pv9sServer.publishMetadata(JSONObject().put("status", "Stock 5-Cam active — LRI interceptor armed"))
+                    }
+                }
+                return true
+            }
         })
 
         bindViews()
@@ -346,6 +357,25 @@ class MainActivity : Activity() {
                 if (histogram64 != null) {
                     histogramView.updateBins(histogram64)
                 }
+            }
+
+            override fun onLightLriIntercepted(stagedFile: File, originalName: String, sizeBytes: Long) {
+                val mb = String.format("%.1fMB", sizeBytes / (1024.0 * 1024.0))
+                val deletePhoneCopy = cameraEngine.tetherRawOffloadOnly
+                val streamed = pv9sServer.publishLightLriFile(
+                    file = stagedFile,
+                    timestampNs = System.nanoTime(),
+                    deleteAfterSend = deletePhoneCopy
+                )
+                if (streamed) {
+                    val msg = "Intercepted 5-Cam LRI $originalName ($mb) -> streaming to Host GPU"
+                    txtStatusHud.text = msg
+                    pv9sServer.publishMetadata(JSONObject().put("status", msg))
+                } else {
+                    txtStatusHud.text = "Saved 5-Cam LRI $originalName ($mb) -> PureViewAppliance/lri_stage"
+                    autoUploader.enqueueIfEnabled(stagedFile)
+                }
+                refreshShotAndSyncCounter()
             }
         }
 
@@ -651,6 +681,7 @@ class MainActivity : Activity() {
             put("videoFramesSent", pv9sServer.getVideoFramesSent())
             put("droppedVideoFrames", pv9sServer.getDroppedVideoFrames())
             put("rawFramesSent", pv9sServer.getRawFramesSent())
+            put("lriFramesSent", pv9sServer.getLriFramesSent())
             put("reliableQueueDepth", pv9sServer.getMaxReliableQueueDepth())
             put("bytesSent", pv9sServer.getTotalBytesSent())
         }

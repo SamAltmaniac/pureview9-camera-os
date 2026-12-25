@@ -74,6 +74,10 @@
             type = "app";
             program = "${pkgs.pureview-tui}/bin/pureview-tui";
           };
+          pureview-lri-inspect = {
+            type = "app";
+            program = "${pkgs.pureview-lri-inspect}/bin/pureview-lri-inspect";
+          };
         });
 
       devShells = forAllSystems (system:

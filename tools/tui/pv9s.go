@@ -30,6 +30,7 @@ const (
 	typeRawDng      = 3
 	typeGyroBatch   = 4
 	typeMetaJSON    = 5
+	typeLightLri    = 6
 
 	flagKeyframe = 1 << 0
 	flagHevc     = 1 << 1
@@ -89,7 +90,7 @@ func readPV9SPacket(r io.Reader) (*PV9SPacket, error) {
 		return nil, fmt.Errorf("unsupported PV9S version: %d", hdr[4])
 	}
 	payloadLen := binary.BigEndian.Uint32(hdr[16:20])
-	if payloadLen > 64*1024*1024 {
+	if payloadLen > 256*1024*1024 {
 		return nil, fmt.Errorf("payload too large: %d", payloadLen)
 	}
 	payload := make([]byte, payloadLen)
@@ -521,6 +522,30 @@ func (s *SinkManager) SaveRawDNG(dngBytes []byte, timestampNs uint64) (string, e
 	}
 	mb := float64(len(dngBytes)) / (1024.0 * 1024.0)
 	s.logFn(fmt.Sprintf("RAW16 DNG SAVED (%.2f MB) -> %s", mb, name))
+	return name, nil
+}
+
+func (s *SinkManager) SaveLightLRI(lriBytes []byte, timestampNs uint64) (string, error) {
+	dir := s.rawOutDir
+	if dir == "" {
+		dir = "./StudioCaptures/raw"
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	stamp := time.Now().Format("20060102_150405.000")
+	stamp = strings.ReplaceAll(stamp, ".", "_")
+	name := fmt.Sprintf("PV9_5CAM_%s_%d.lri", stamp, timestampNs)
+	finalPath := filepath.Join(dir, name)
+	tmpPath := filepath.Join(dir, "."+name+".tmp")
+	if err := os.WriteFile(tmpPath, lriBytes, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return "", err
+	}
+	mb := float64(len(lriBytes)) / (1024.0 * 1024.0)
+	s.logFn(fmt.Sprintf("5-CAM LIGHT .LRI CAPTURED (%.2f MB) -> %s", mb, name))
 	return name, nil
 }
 

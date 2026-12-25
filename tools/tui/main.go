@@ -135,6 +135,7 @@ type StudioState struct {
 	connected    bool
 	videoFrames  int64
 	rawSaved     int64
+	lriSaved     int64
 	totalBytes   int64
 	currentMbps  float64
 	currentFPS   float64
@@ -541,7 +542,7 @@ func (s *StudioState) streamLoop(ctx context.Context) {
 				return
 			default:
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 			pkt, err := readPV9SPacket(conn)
 			if err != nil {
 				if ne, ok := err.(net.Error); ok && ne.Timeout() {
@@ -590,6 +591,14 @@ func (s *StudioState) streamLoop(ctx context.Context) {
 				} else {
 					s.mu.Lock()
 					s.rawSaved++
+					s.mu.Unlock()
+				}
+			case typeLightLri:
+				if _, err := s.sinks.SaveLightLRI(pkt.Payload, pkt.TimestampNs); err != nil {
+					s.Log("5-CAM LRI SAVE ERR: " + err.Error())
+				} else {
+					s.mu.Lock()
+					s.lriSaved++
 					s.mu.Unlock()
 				}
 			}
@@ -663,6 +672,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			go m.state.ToggleUplink()
 		case "w", "W":
 			go m.state.OpenWebUI()
+		case "l", "L":
+			go m.state.LaunchFiveCam()
 		case "b", "B":
 			go m.state.ToggleBlackout()
 		case "o", "O":
@@ -682,6 +693,14 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (s *StudioState) LaunchFiveCam() {
+	if _, err := httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/launch-5cam"), map[string]any{}); err != nil {
+		s.Log("5-CAM LAUNCH ERR: " + err.Error())
+		return
+	}
+	s.Log("5-CAM ENGINE LAUNCHED :: LRI INTERCEPTOR ARMED")
 }
 
 func (s *StudioState) OpenWebUI() {
@@ -1048,6 +1067,7 @@ func (m tuiModel) View() string {
 		styleKeycapYellow.Render("P") + " BUS",
 	}, " "))
 	k2 := lipgloss.NewStyle().MaxWidth(w).Render(strings.Join([]string{
+		styleKeycapCyan.Render("L") + " 5CAM",
 		styleKeycapCyan.Render("O") + " NVME",
 		styleKeycapCyan.Render("I") + " GAIN",
 		styleKeycapCyan.Render("S") + " GATE",

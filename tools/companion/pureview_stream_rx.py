@@ -43,6 +43,7 @@ TYPE_VIDEO_FRAME = 2
 TYPE_RAW_DNG = 3
 TYPE_GYRO_BATCH = 4
 TYPE_META_JSON = 5
+TYPE_LIGHT_LRI = 6
 
 FLAG_KEYFRAME = 1 << 0
 FLAG_HEVC = 1 << 1
@@ -364,6 +365,18 @@ class SinkManager:
         self.log_cb(f"[+] RAW16 DNG ({mb:.2f} MB) -> {final_path.name}")
         return final_path
 
+    def save_light_lri(self, lri_bytes: bytes, timestamp_ns: int) -> Path:
+        out_dir = self.raw_out_dir or Path("./PureViewRaw")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        final_path = out_dir / f"PV9_5CAM_{stamp}_{timestamp_ns}.lri"
+        tmp_path = out_dir / f".{final_path.name}.tmp"
+        tmp_path.write_bytes(lri_bytes)
+        os.replace(tmp_path, final_path)
+        mb = len(lri_bytes) / (1024.0 * 1024.0)
+        self.log_cb(f"[+] 5-CAM LIGHT .LRI ({mb:.2f} MB) -> {final_path}")
+        return final_path
+
     def close(self) -> None:
         for proc in (self.monitor_proc, self.v4l2_proc, self.record_proc):
             if proc:
@@ -549,6 +562,8 @@ def main() -> int:
                             sinks.write_gyro_csv(payload)
                         elif ptype == TYPE_RAW_DNG:
                             sinks.save_raw_dng(payload, pkt["timestamp_ns"])
+                        elif ptype == TYPE_LIGHT_LRI:
+                            sinks.save_light_lri(payload, pkt["timestamp_ns"])
                 finally:
                     sock.close()
             except OSError as exc:

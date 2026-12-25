@@ -29,13 +29,14 @@ object Pv9sProtocol {
     val MAGIC = byteArrayOf('P'.code.toByte(), 'V'.code.toByte(), '9'.code.toByte(), 'S'.code.toByte())
     const val VERSION: Byte = 1
     const val HEADER_SIZE = 24
-    const val MAX_PAYLOAD_BYTES = 64 * 1024 * 1024 // 64 MB safety cap (accommodates 5-cam DNGs)
+    const val MAX_PAYLOAD_BYTES = 256 * 1024 * 1024 // 256 MB cap (accommodates 5-cam 10-bit .lri containers)
 
     const val TYPE_VIDEO_CONFIG: Byte = 1
     const val TYPE_VIDEO_FRAME: Byte = 2
     const val TYPE_RAW_DNG: Byte = 3
     const val TYPE_GYRO_BATCH: Byte = 4
     const val TYPE_META_JSON: Byte = 5
+    const val TYPE_LIGHT_LRI: Byte = 6
 
     const val FLAG_KEYFRAME: Int = 1 shl 0
     const val FLAG_HEVC: Int = 1 shl 1
@@ -46,7 +47,9 @@ object Pv9sProtocol {
         val flags: Byte,
         val timestampNs: Long,
         val sequence: Int,
-        val payload: ByteArray
+        val payload: ByteArray,
+        val sourceFile: java.io.File? = null,
+        val fileLength: Int = payload.size
     )
 
     fun encodeHeader(
@@ -82,6 +85,40 @@ object Pv9sProtocol {
         out.write(hdr)
         if (payload.isNotEmpty()) {
             out.write(payload)
+        }
+    }
+
+    /** Streams a large file (e.g. 80-120 MB 5-sensor Light .lri) in 256 KB chunks without loading it into RAM. */
+    fun writeFilePacket(
+        out: OutputStream,
+        type: Byte,
+        streamId: Byte,
+        flags: Byte,
+        timestampNs: Long,
+        sequence: Int,
+        file: java.io.File,
+        expectedLen: Int
+    ) {
+        val hdr = encodeHeader(type, streamId, flags, timestampNs, expectedLen, sequence)
+        out.write(hdr)
+        val buf = ByteArray(256 * 1024)
+        var remaining = expectedLen
+        java.io.FileInputStream(file).use { fis ->
+            while (remaining > 0) {
+                val n = fis.read(buf, 0, minOf(buf.size, remaining))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+        }
+        // Pad with zeros only if file unexpectedly shrank so framing stays intact
+        if (remaining > 0) {
+            val zero = ByteArray(minOf(buf.size, remaining))
+            while (remaining > 0) {
+                val chunk = minOf(zero.size, remaining)
+                out.write(zero, 0, chunk)
+                remaining -= chunk
+            }
         }
     }
 
