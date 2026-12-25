@@ -6,9 +6,11 @@ import android.app.AlertDialog
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.Settings
 import android.view.KeyEvent
@@ -135,6 +137,25 @@ class MainActivity : Activity() {
             override fun configureTetherStream(payload: JSONObject): JSONObject {
                 runOnUiThread { applyTetherConfigPayload(payload) }
                 return buildTetherStatusJson()
+            }
+            override fun getDeviceHealthJson(): JSONObject = buildDeviceHealthJson()
+            override fun toggleTetherRecording(): JSONObject {
+                val wantStart = !videoEncoder.isRunning
+                runOnUiThread {
+                    if (wantStart) {
+                        startTetherVideoStream(tetherStreamConfig)
+                        setOledBlackout(true)
+                    } else {
+                        stopTetherVideoStream()
+                        setOledBlackout(false)
+                    }
+                }
+                return buildTetherStatusJson().put("videoStreaming", wantStart)
+            }
+            override fun toggleOledBlackout(): Boolean {
+                val next = !oledBlackoutActive
+                runOnUiThread { setOledBlackout(next) }
+                return next
             }
         })
 
@@ -584,6 +605,27 @@ class MainActivity : Activity() {
         lp.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp
         refreshTetherUi()
+    }
+
+    private fun buildDeviceHealthJson(): JSONObject {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+        val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        val tempC = if (tempTenths >= 0) tempTenths / 10.0 else -1.0
+        val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val powerSource = when {
+            (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0 -> "USB"
+            (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0 -> "AC"
+            (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 -> "QI"
+            else -> "BAT"
+        }
+        return JSONObject().apply {
+            put("batteryPercent", pct)
+            put("tempC", tempC)
+            put("powerSource", powerSource)
+        }
     }
 
     private fun buildTetherStatusJson(): JSONObject {

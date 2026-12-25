@@ -141,3 +141,15 @@ nix develop .#android-build
 gradle testDebugUnitTest assembleDebug
 ```
 
+### 3. Apple Watch & Another Phone Remote Control
+Every page and plain-text Shortcut endpoint is served directly from the phone on `:8080` (or bridged over LAN via NixOS with `--remote-port 8088` even when the Nokia 9 PureView is USB-C tethered with Wi-Fi off):
+
+- **Control from another phone (iPhone / Android):** Open `http://<phone-or-laptop-ip>:8080/remote` (portrait mobile UI with **START/STOP REC**, **SHUTTER**, **OLED Blackout**, toggleable live preview, battery %, thermal °C warnings, drops, and ISO/shutter/profile selectors — can be added to Home Screen on iOS Safari).
+- **Apple Watch Web Remote:** Open `http://<phone-or-laptop-ip>:8080/watch`.
+- **Apple Watch Shortcuts (Action Button / Watch Face Complication / Siri):** Create a 2-action Shortcut (`Get Contents of URL` -> `Show Result` or `Speak Text`) pointing to:
+  - `http://<ip>:8080/watch/toggle-rec` (starts/stops stream + OLED blackout)
+  - `http://<ip>:8080/watch/shutter` (fires shutter)
+  - `http://<ip>:8080/watch/status` (returns e.g. `LIVE [usb-studio 100M D:0] | 38.4C | 86%(USB) | 12 shots`)
+  - `http://<ip>:8080/watch/blackout` (toggles OLED blackout)
+
+

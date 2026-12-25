@@ -122,6 +122,14 @@ class PureViewApplianceUnitTest {
             val downloaded = URL("http://127.0.0.1:$freePort/media/${sampleDng.name}").readBytes()
             assertEquals(4096, downloaded.size)
             assertEquals(sampleDng.readBytes().toList(), downloaded.toList())
+
+            // 4. Apple Watch Shortcuts plain-text endpoints & Mobile Remote HTML
+            val watchStatus = URL("http://127.0.0.1:$freePort/watch/status").readText()
+            assertTrue(watchStatus.contains("1 shots"))
+            val watchHtml = URL("http://127.0.0.1:$freePort/watch").readText()
+            assertTrue(watchHtml.contains("PV9 Watch"))
+            val mobileHtml = URL("http://127.0.0.1:$freePort/remote").readText()
+            assertTrue(mobileHtml.contains("PureView 9 Remote"))
         } finally {
             server.stop()
             tempDir.deleteRecursively()

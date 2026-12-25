@@ -51,6 +51,9 @@ class WifiTetherServer(
         fun getUploadStats(): Pair<Int, Int>
         fun getTetherStreamStatus(): JSONObject = JSONObject()
         fun configureTetherStream(payload: JSONObject): JSONObject = getTetherStreamStatus()
+        fun getDeviceHealthJson(): JSONObject = JSONObject()
+        fun toggleTetherRecording(): JSONObject = getTetherStreamStatus()
+        fun toggleOledBlackout(): Boolean = false
     }
 
     private val running = AtomicBoolean(false)
@@ -168,8 +171,44 @@ class WifiTetherServer(
                     put("uploadSynced", synced)
                     put("mediaCount", bridge.listMediaFiles().size)
                     put("tether", bridge.getTetherStreamStatus())
+                    put("health", bridge.getDeviceHealthJson())
                 }
                 writeJsonResponse(out, 200, json)
+            }
+
+            method == "GET" && path == "/watch" -> {
+                val html = WATCH_UI_HTML.toByteArray(Charsets.UTF_8)
+                writeBytesResponse(out, 200, "text/html; charset=utf-8", html)
+            }
+
+            method == "GET" && path == "/remote" -> {
+                val html = MOBILE_REMOTE_HTML.toByteArray(Charsets.UTF_8)
+                writeBytesResponse(out, 200, "text/html; charset=utf-8", html)
+            }
+
+            (method == "GET" || method == "POST") && path == "/watch/status" -> {
+                val text = formatWatchStatusLine()
+                writeBytesResponse(out, 200, "text/plain; charset=utf-8", text.toByteArray(Charsets.UTF_8))
+            }
+
+            (method == "GET" || method == "POST") && path == "/watch/toggle-rec" -> {
+                val tether = bridge.toggleTetherRecording()
+                val prefix = if (tether.optBoolean("videoStreaming", false)) "REC STARTED" else "REC STOPPED"
+                val text = "$prefix | ${formatWatchStatusLine()}"
+                writeBytesResponse(out, 200, "text/plain; charset=utf-8", text.toByteArray(Charsets.UTF_8))
+            }
+
+            (method == "GET" || method == "POST") && path == "/watch/shutter" -> {
+                val ok = bridge.triggerRemoteShutter()
+                val prefix = if (ok) "SHUTTER FIRED" else "SHUTTER ERROR"
+                val text = "$prefix | ${formatWatchStatusLine()}"
+                writeBytesResponse(out, if (ok) 200 else 500, "text/plain; charset=utf-8", text.toByteArray(Charsets.UTF_8))
+            }
+
+            (method == "GET" || method == "POST") && path == "/watch/blackout" -> {
+                val on = bridge.toggleOledBlackout()
+                val text = "OLED BLACKOUT ${if (on) "ON" else "OFF"} | ${formatWatchStatusLine()}"
+                writeBytesResponse(out, 200, "text/plain; charset=utf-8", text.toByteArray(Charsets.UTF_8))
             }
 
             method == "POST" && path == "/api/tether" -> {
@@ -501,5 +540,277 @@ setInterval(pollStatus, 3000);
 </script>
 </body>
 </html>"""
+
+        private const val WATCH_UI_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>PV9 Watch</title>
+<style>
+  body { margin:0; padding:10px; background:#000; color:#fff; font-family:-apple-system,system-ui,sans-serif; text-align:center; }
+  .st { font-size:13px; color:#9fd8ff; margin-bottom:10px; font-family:monospace; line-height:1.35; }
+  .hot { color:#ff6b6b !important; font-weight:700; }
+  button { width:100%; padding:14px 8px; margin:6px 0; border:0; border-radius:14px; font-size:16px; font-weight:700; color:#fff; }
+  .rec { background:#c62828; }
+  .rec.live { background:#ff3b30; box-shadow:0 0 12px #ff3b30; }
+  .sht { background:#1e6bff; }
+  .blk { background:#222; color:#ccc; font-size:13px; padding:10px; }
+</style>
+</head>
+<body>
+  <div id="st" class="st">Connecting...</div>
+  <button id="bRec" class="rec" onclick="act('/watch/toggle-rec')">REC / STREAM</button>
+  <button class="sht" onclick="act('/watch/shutter')">SHUTTER</button>
+  <button class="blk" onclick="act('/watch/blackout')">OLED BLACKOUT</button>
+<script>
+async function poll() {
+  try {
+    const r = await fetch('/watch/status');
+    const txt = await r.text();
+    const el = document.getElementById('st');
+    el.textContent = txt;
+    el.className = txt.indexOf('HOT') >= 0 ? 'st hot' : 'st';
+    document.getElementById('bRec').className = txt.indexOf('LIVE') === 0 ? 'rec live' : 'rec';
+  } catch (e) {
+    document.getElementById('st').textContent = 'Offline';
+  }
+}
+async function act(u) {
+  try {
+    const r = await fetch(u, {method:'POST'});
+    document.getElementById('st').textContent = await r.text();
+    setTimeout(poll, 600);
+  } catch (e) {}
+}
+poll();
+setInterval(poll, 2500);
+</script>
+</body>
+</html>"""
+
+        private const val MOBILE_REMOTE_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<title>PureView 9 Remote</title>
+<style>
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; padding:12px 14px 28px; background:#000; color:#eef2f7; font-family:-apple-system,system-ui,sans-serif; max-width:520px; margin-inline:auto; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+  .title { font-size:17px; font-weight:700; letter-spacing:0.3px; }
+  .badge { font-size:12px; font-family:monospace; padding:4px 9px; border-radius:999px; background:#141a22; color:#7fd8ff; }
+  .badge.live { background:#450e12; color:#ff6b6b; }
+  .hud { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; }
+  .pill { background:#11161d; border:1px solid #1e2733; border-radius:12px; padding:8px; text-align:center; }
+  .pill .k { font-size:10px; color:#8b9bb0; text-transform:uppercase; }
+  .pill .v { font-size:14px; font-weight:700; font-family:monospace; margin-top:2px; }
+  .warn { color:#ffb74d !important; }
+  .hot { color:#ff5252 !important; }
+  .vf-wrap { position:relative; background:#0b0e13; border:1px solid #1e2733; border-radius:14px; overflow:hidden; margin-bottom:12px; min-height:56px; display:flex; align-items:center; justify-content:center; }
+  .vf-wrap img { width:100%; display:block; max-height:260px; object-fit:contain; }
+  .vf-off { color:#6c7a89; font-size:12px; padding:16px; }
+  .actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
+  button { border:0; border-radius:16px; font-size:16px; font-weight:700; color:#fff; padding:18px 12px; cursor:pointer; }
+  button:active { opacity:0.8; transform:scale(0.98); }
+  .btn-rec { background:#b71c1c; }
+  .btn-rec.live { background:#ff3b30; box-shadow:0 0 18px rgba(255,59,48,0.45); }
+  .btn-sht { background:#1b6ef3; }
+  .sub-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+  .btn-sub { background:#171e28; color:#d5dfeb; font-size:13px; padding:12px 10px; border:1px solid #263242; border-radius:12px; }
+  .card { background:#0f141b; border:1px solid #1e2733; border-radius:14px; padding:12px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:8px 0; }
+  .row label { font-size:13px; color:#9eb0c4; }
+  select { background:#171f2a; color:#fff; border:1px solid #2b394c; border-radius:10px; padding:8px 10px; font-size:14px; min-width:165px; }
+  .toast { margin-top:10px; font-size:12px; font-family:monospace; color:#8ce99a; text-align:center; min-height:18px; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="title">PureView 9 Remote</div>
+    <div id="stateBadge" class="badge">STANDBY</div>
+  </div>
+
+  <div class="hud">
+    <div class="pill"><div class="k">Battery</div><div id="vBat" class="v">--%</div></div>
+    <div class="pill"><div class="k">Temp</div><div id="vTemp" class="v">--°C</div></div>
+    <div class="pill"><div class="k">Shots / Drops</div><div id="vShots" class="v">0 / 0</div></div>
+  </div>
+
+  <div class="vf-wrap">
+    <img id="vf" style="display:none;" alt="Viewfinder"/>
+    <div id="vfOff" class="vf-off">Preview paused (saves Wi-Fi bandwidth)</div>
+  </div>
+
+  <div class="actions">
+    <button id="btnRec" class="btn-rec" onclick="toggleRec()">START REC</button>
+    <button class="btn-sht" onclick="fireShutter()">SHUTTER</button>
+  </div>
+
+  <div class="sub-actions">
+    <button id="btnBlackout" class="btn-sub" onclick="toggleBlackout()">OLED Blackout</button>
+    <button id="btnPreview" class="btn-sub" onclick="togglePreview()">Preview: OFF</button>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label>Stream Profile</label>
+      <select id="selProfile" onchange="applyProfile()">
+        <option value="usb-studio">USB-C 4K30 (100M)</option>
+        <option value="usb-1080p60">USB-C 1080p60 (80M)</option>
+        <option value="wifi-5g">Wi-Fi 5G 1080p30 (28M)</option>
+        <option value="wifi-safe">Wi-Fi Safe 720p30 (10M)</option>
+      </select>
+    </div>
+    <div class="row">
+      <label>ISO</label>
+      <select id="selIso" onchange="pushCamSettings()">
+        <option value="0">Auto</option>
+        <option value="100">100</option>
+        <option value="200">200</option>
+        <option value="400">400</option>
+        <option value="800">800</option>
+        <option value="1600">1600</option>
+      </select>
+    </div>
+    <div class="row">
+      <label>Shutter</label>
+      <select id="selExp" onchange="pushCamSettings()">
+        <option value="0">Auto</option>
+        <option value="1000000">1/1000</option>
+        <option value="4000000">1/250</option>
+        <option value="16666667">1/60</option>
+        <option value="33333333">1/30</option>
+        <option value="66666667">1/15</option>
+        <option value="250000000">1/4s</option>
+      </select>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+<script>
+let previewOn = false;
+let syncing = false;
+function setToast(msg) { document.getElementById('toast').textContent = msg; }
+function togglePreview() {
+  previewOn = !previewOn;
+  document.getElementById('btnPreview').textContent = previewOn ? 'Preview: ON' : 'Preview: OFF';
+  document.getElementById('vf').style.display = previewOn ? 'block' : 'none';
+  document.getElementById('vfOff').style.display = previewOn ? 'none' : 'block';
+  if (previewOn) pumpPreview();
+}
+function pumpPreview() {
+  if (!previewOn) return;
+  const img = document.getElementById('vf');
+  const next = new Image();
+  next.onload = function() { img.src = next.src; if (previewOn) setTimeout(pumpPreview, 250); };
+  next.onerror = function() { if (previewOn) setTimeout(pumpPreview, 800); };
+  next.src = '/api/preview.jpg?t=' + Date.now();
+}
+async function pollStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const d = await r.json();
+    const t = d.tether || {};
+    const h = d.health || {};
+    const s = d.settings || {};
+    const live = !!t.videoStreaming;
+    const badge = document.getElementById('stateBadge');
+    badge.textContent = live ? ('LIVE ' + (t.currentBitrateMbps || t.bitrateMbps || 0) + 'M') : 'STANDBY';
+    badge.className = live ? 'badge live' : 'badge';
+    const bRec = document.getElementById('btnRec');
+    bRec.textContent = live ? 'STOP REC' : 'START REC';
+    bRec.className = live ? 'btn-rec live' : 'btn-rec';
+    document.getElementById('btnBlackout').textContent = t.oledBlackout ? 'Wake OLED' : 'OLED Blackout';
+
+    const bat = h.batteryPercent !== undefined ? (h.batteryPercent + '% ' + (h.powerSource || '')) : '--';
+    const batEl = document.getElementById('vBat');
+    batEl.textContent = bat;
+    batEl.className = (h.batteryPercent !== undefined && h.batteryPercent <= 15) ? 'v hot' : 'v';
+
+    const temp = h.tempC !== undefined ? Number(h.tempC).toFixed(1) + '°C' : '--°C';
+    const tempEl = document.getElementById('vTemp');
+    tempEl.textContent = temp;
+    tempEl.className = h.tempC >= 45 ? 'v hot' : (h.tempC >= 41 ? 'v warn' : 'v');
+
+    document.getElementById('vShots').textContent = (d.mediaCount || 0) + ' / ' + (t.droppedVideoFrames || 0);
+
+    syncing = true;
+    if (t.profile) document.getElementById('selProfile').value = t.profile;
+    document.getElementById('selIso').value = s.manualIso || 0;
+    document.getElementById('selExp').value = s.manualExposureNs || 0;
+    syncing = false;
+  } catch (e) {
+    setToast('Reconnecting to PureView 9...');
+  }
+}
+async function toggleRec() {
+  const r = await fetch('/watch/toggle-rec', {method:'POST'});
+  setToast(await r.text());
+  pollStatus();
+}
+async function fireShutter() {
+  const r = await fetch('/watch/shutter', {method:'POST'});
+  setToast(await r.text());
+  setTimeout(pollStatus, 600);
+}
+async function toggleBlackout() {
+  const r = await fetch('/watch/blackout', {method:'POST'});
+  setToast(await r.text());
+  pollStatus();
+}
+async function applyProfile() {
+  if (syncing) return;
+  const prof = document.getElementById('selProfile').value;
+  await fetch('/api/tether', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({profile:prof})
+  });
+  setToast('Profile -> ' + prof);
+  pollStatus();
+}
+async function pushCamSettings() {
+  if (syncing) return;
+  const iso = parseInt(document.getElementById('selIso').value, 10);
+  const exp = parseInt(document.getElementById('selExp').value, 10);
+  await fetch('/api/settings', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({manualIso: iso > 0 ? iso : null, manualExposureNs: exp > 0 ? exp : null})
+  });
+  setToast('Camera settings updated');
+}
+pollStatus();
+setInterval(pollStatus, 2000);
+</script>
+</body>
+</html>"""
+    }
+
+    private fun formatWatchStatusLine(): String {
+        val t = bridge.getTetherStreamStatus()
+        val h = bridge.getDeviceHealthJson()
+        val live = t.optBoolean("videoStreaming", false)
+        val prof = t.optString("profile", "usb-studio")
+        val mbps = t.optInt("currentBitrateMbps", t.optInt("bitrateMbps", 0))
+        val drops = t.optLong("droppedVideoFrames", 0L)
+        val bat = h.optInt("batteryPercent", -1)
+        val pwr = h.optString("powerSource", "")
+        val temp = h.optDouble("tempC", -1.0)
+        val shots = bridge.listMediaFiles().size
+
+        val statePart = if (live) "LIVE [$prof ${mbps}M D:$drops]" else "IDLE [$prof]"
+        val tempPart = if (temp >= 0.0) {
+            val hotTag = if (temp >= 45.0) " HOT!" else ""
+            String.format("%.1fC%s", temp, hotTag)
+        } else ""
+        val batPart = if (bat >= 0) "$bat%${if (pwr.isNotEmpty()) "($pwr)" else ""}" else ""
+        return listOf(statePart, tempPart, batPart, "$shots shots")
+            .filter { it.isNotEmpty() }
+            .joinToString(" | ")
     }
 }

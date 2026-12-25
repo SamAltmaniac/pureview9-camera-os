@@ -26,8 +26,10 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
@@ -147,6 +149,50 @@ def post_tether_control(host: str, control_port: int, payload: dict) -> Optional
     except Exception as exc:
         print(f"[!] Control request to {url} failed: {exc}", file=sys.stderr)
         return None
+
+
+def start_remote_proxy(listen_port: int, target_host: str, target_port: int) -> ThreadingHTTPServer:
+    """Exposes the phone's :8080 UI/API (/remote, /watch, /watch/*, /api/*) on the NixOS LAN."""
+
+    class ProxyHandler(BaseHTTPRequestHandler):
+        def _forward(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(length) if length > 0 else None
+            url = f"http://{target_host}:{target_port}{self.path}"
+            headers = {}
+            if "Content-Type" in self.headers:
+                headers["Content-Type"] = self.headers["Content-Type"]
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = resp.read()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/octet-stream"))
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+            except Exception as exc:
+                msg = f"Proxy error: {exc}".encode("utf-8")
+                self.send_response(502)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+
+        def do_GET(self) -> None:
+            self._forward("GET")
+
+        def do_POST(self) -> None:
+            self._forward("POST")
+
+        def log_message(self, _fmt, *_args) -> None:
+            return
+
+    srv = ThreadingHTTPServer(("0.0.0.0", listen_port), ProxyHandler)
+    t = threading.Thread(target=srv.serve_forever, name="Pv9RemoteProxy", daemon=True)
+    t.start()
+    print(f"[+] Apple Watch / Phone Remote Bridge listening on http://0.0.0.0:{listen_port}/remote (and /watch)")
+    return srv
 
 
 class SinkManager:
@@ -329,6 +375,12 @@ def main() -> int:
     parser.add_argument("--v4l2", default=None, help="Optional v4l2loopback device (e.g. /dev/video10) for OBS/webcam")
     parser.add_argument("--record", type=Path, default=None, help="Directory to record zero-reencode .mkv + Gyroflow .gcsv")
     parser.add_argument("--raw-out", type=Path, default=None, help="Directory to save incoming RAW16 .dng frames")
+    parser.add_argument(
+        "--remote-port",
+        type=int,
+        default=0,
+        help="Optional LAN HTTP proxy port (e.g. 8088) so Apple Watch / iPhone can reach /remote & /watch even when phone Wi-Fi is off",
+    )
 
     args = parser.parse_args()
     prof = TRANSPORT_PROFILES[args.profile]
@@ -357,6 +409,10 @@ def main() -> int:
 
     if use_usb:
         setup_adb_forwards(args.port, args.control_port)
+
+    remote_proxy: Optional[ThreadingHTTPServer] = None
+    if args.remote_port > 0:
+        remote_proxy = start_remote_proxy(args.remote_port, host, args.control_port)
 
     auto_started = False
     if not args.no_auto_start:
@@ -471,6 +527,9 @@ def main() -> int:
                     pass
     finally:
         sinks.close()
+        if remote_proxy:
+            remote_proxy.shutdown()
+            remote_proxy.server_close()
         if auto_started:
             print("[*] Waking phone OLED and stopping remote encoder...")
             post_tether_control(
