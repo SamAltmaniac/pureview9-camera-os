@@ -139,7 +139,7 @@ func adbForwardWithFallback(preferredLocal, remotePort int, logFn func(string)) 
 	return 0, fmt.Errorf("adb forward failed: %s", strings.TrimSpace(string(out)))
 }
 
-func startRemoteProxy(listenPort int, targetHost string, targetPort int, logFn func(string)) (*http.Server, error) {
+func startRemoteProxy(listenPort int, targetHost string, targetPort int, logFn func(string), onToggleClip func() (bool, string)) (*http.Server, error) {
 	targetURL, err := url.Parse(fmt.Sprintf("http://%s:%d", targetHost, targetPort))
 	if err != nil {
 		return nil, err
@@ -148,9 +148,23 @@ func startRemoteProxy(listenPort int, targetHost string, targetPort int, logFn f
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, e error) {
 		http.Error(w, fmt.Sprintf("Proxy error: %v", e), http.StatusBadGateway)
 	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/watch/toggle-rec" && onToggleClip != nil {
+			started, info := onToggleClip()
+			state := "REC STOPPED"
+			if started {
+				state = "REC STARTED"
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = fmt.Fprintf(w, "%s | %s", state, info)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
 	srv := &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", listenPort),
-		Handler: proxy,
+		Handler: mux,
 	}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
@@ -212,7 +226,13 @@ type SinkManager struct {
 	gyroFile   *os.File
 	gyroWriter *bufio.Writer
 	started    bool
-	lastMkv    string
+
+	csdCache  []byte
+	recArmed  bool
+	recording bool
+	recStart  time.Time
+	lastMkv   string
+	clipCount int
 }
 
 func NewSinkManager(codec, hwdec string, enableMonitor bool, v4l2Dev, recordDir, rawOutDir string, logFn func(string)) *SinkManager {
@@ -248,15 +268,19 @@ func (s *SinkManager) spawn(name string, args ...string) (*childSink, error) {
 	return &childSink{cmd: cmd, stdin: stdin}, nil
 }
 
-func (s *SinkManager) startLocked() {
+func (s *SinkManager) lavfFormatLocked() string {
+	if s.codec == "hevc" {
+		return "hevc"
+	}
+	return "h264"
+}
+
+func (s *SinkManager) startLiveSinksLocked() {
 	if s.started {
 		return
 	}
 	s.started = true
-	lavfFmt := "h264"
-	if s.codec == "hevc" {
-		lavfFmt = "hevc"
-	}
+	lavfFmt := s.lavfFormatLocked()
 
 	if s.enableMonitor && s.monitor == nil {
 		sink, err := s.spawn(
@@ -275,6 +299,9 @@ func (s *SinkManager) startLocked() {
 			s.logFn(fmt.Sprintf("ERR MPV LAUNCH: %v", err))
 		} else {
 			s.monitor = sink
+			if len(s.csdCache) > 0 {
+				s.monitor.write(s.csdCache)
+			}
 			s.logFn(fmt.Sprintf("RTX NVDEC MONITOR ONLINE :: mpv (%s / %s)", s.hwdec, strings.ToUpper(lavfFmt)))
 		}
 	}
@@ -298,43 +325,115 @@ func (s *SinkManager) startLocked() {
 			s.logFn(fmt.Sprintf("ERR V4L2 LAUNCH: %v", err))
 		} else {
 			s.v4l2 = sink
+			if len(s.csdCache) > 0 {
+				s.v4l2.write(s.csdCache)
+			}
 			s.logFn("V4L2 WEBCAM ONLINE -> " + s.v4l2Device)
 		}
 	}
+}
 
-	if s.recordDir != "" && s.recorder == nil {
-		stamp := time.Now().Format("20060102_150405")
-		mkvPath := filepath.Join(s.recordDir, "PV9_"+stamp+".mkv")
-		gcsvPath := filepath.Join(s.recordDir, "PV9_"+stamp+".gcsv")
-		sink, err := s.spawn(
-			"ffmpeg",
-			"-hide_banner",
-			"-loglevel", "error",
-			"-use_wallclock_as_timestamps", "1",
-			"-fflags", "+genpts",
-			"-f", lavfFmt,
-			"-i", "pipe:0",
-			"-c:v", "copy",
-			mkvPath,
-		)
-		if err != nil {
-			s.logFn(fmt.Sprintf("ERR RECORDER: %v", err))
-		} else {
-			s.recorder = sink
-			s.lastMkv = filepath.Base(mkvPath)
-			s.logFn("REC MKV -> " + mkvPath)
-			f, ferr := os.Create(gcsvPath)
-			if ferr == nil {
-				s.gyroFile = f
-				s.gyroWriter = bufio.NewWriter(f)
-				_, _ = s.gyroWriter.WriteString(
-					"GYROFLOW IMU LOG\nversion,1.3\nid,Nokia_9_PureView_AOP_sprout\n" +
-						"orientation,XYZ\ntscale,0.000000001\ngscale,1.0\nascale,1.0\nt,gx,gy,gz,ax,ay,az\n",
-				)
-				_ = s.gyroWriter.Flush()
-			}
-		}
+func (s *SinkManager) beginRecorderLocked() {
+	dir := s.recordDir
+	if dir == "" {
+		dir = "./StudioCaptures"
 	}
+	_ = os.MkdirAll(dir, 0o755)
+	lavfFmt := s.lavfFormatLocked()
+	stamp := time.Now().Format("20060102_150405")
+	mkvPath := filepath.Join(dir, "PV9_"+stamp+".mkv")
+	gcsvPath := filepath.Join(dir, "PV9_"+stamp+".gcsv")
+	sink, err := s.spawn(
+		"ffmpeg",
+		"-hide_banner",
+		"-loglevel", "error",
+		"-use_wallclock_as_timestamps", "1",
+		"-fflags", "+genpts",
+		"-f", lavfFmt,
+		"-i", "pipe:0",
+		"-c:v", "copy",
+		mkvPath,
+	)
+	if err != nil {
+		s.logFn(fmt.Sprintf("ERR RECORDER: %v", err))
+		s.recArmed = false
+		return
+	}
+	s.recorder = sink
+	if len(s.csdCache) > 0 {
+		s.recorder.write(s.csdCache)
+	}
+	s.lastMkv = filepath.Base(mkvPath)
+	s.recording = true
+	s.recArmed = false
+	s.recStart = time.Now()
+	s.clipCount++
+	s.logFn("ARCHIVE STARTED -> " + mkvPath)
+
+	f, ferr := os.Create(gcsvPath)
+	if ferr == nil {
+		s.gyroFile = f
+		s.gyroWriter = bufio.NewWriter(f)
+		_, _ = s.gyroWriter.WriteString(
+			"GYROFLOW IMU LOG\nversion,1.3\nid,Nokia_9_PureView_AOP_sprout\n" +
+				"orientation,XYZ\ntscale,0.000000001\ngscale,1.0\nascale,1.0\nt,gx,gy,gz,ax,ay,az\n",
+		)
+		_ = s.gyroWriter.Flush()
+	}
+}
+
+func (s *SinkManager) StartRecording() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recording || s.recArmed {
+		return
+	}
+	s.recArmed = true
+	s.logFn("ARCHIVE ARMED :: SYNCING NEXT KEYFRAME...")
+}
+
+func (s *SinkManager) StopRecording() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recArmed = false
+	if !s.recording && s.recorder == nil {
+		return
+	}
+	dur := time.Since(s.recStart).Round(time.Second)
+	name := s.lastMkv
+	s.recorder.close()
+	s.recorder = nil
+	if s.gyroWriter != nil {
+		_ = s.gyroWriter.Flush()
+		s.gyroWriter = nil
+	}
+	if s.gyroFile != nil {
+		_ = s.gyroFile.Close()
+		s.gyroFile = nil
+	}
+	s.recording = false
+	s.logFn(fmt.Sprintf("ARCHIVE FINALIZED -> %s (%s)", name, dur))
+}
+
+func (s *SinkManager) ToggleRecording() bool {
+	s.mu.Lock()
+	active := s.recording || s.recArmed
+	s.mu.Unlock()
+	if active {
+		s.StopRecording()
+		return false
+	}
+	s.StartRecording()
+	return true
+}
+
+func (s *SinkManager) RecordingStatus() (recording bool, armed bool, elapsed time.Duration, fileName string, clips int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recording {
+		elapsed = time.Since(s.recStart)
+	}
+	return s.recording, s.recArmed, elapsed, s.lastMkv, s.clipCount
 }
 
 func (s *SinkManager) SetCodec(codec string) {
@@ -366,19 +465,36 @@ func (s *SinkManager) LastMkvName() string {
 	return s.lastMkv
 }
 
-func (s *SinkManager) WriteVideo(data []byte) {
+func (s *SinkManager) WriteVideoConfig(csd []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.startLocked()
+	s.csdCache = append([]byte(nil), csd...)
+	s.startLiveSinksLocked()
+	s.monitor.write(csd)
+	s.v4l2.write(csd)
+	if s.recording && s.recorder != nil {
+		s.recorder.write(csd)
+	}
+}
+
+func (s *SinkManager) WriteVideoFrame(data []byte, isKeyFrame bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startLiveSinksLocked()
 	s.monitor.write(data)
 	s.v4l2.write(data)
-	s.recorder.write(data)
+	if s.recArmed && isKeyFrame {
+		s.beginRecorderLocked()
+	}
+	if s.recording && s.recorder != nil {
+		s.recorder.write(data)
+	}
 }
 
 func (s *SinkManager) WriteGyro(csvBytes []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gyroWriter != nil {
+	if s.recording && s.gyroWriter != nil {
 		_, _ = s.gyroWriter.Write(csvBytes)
 		_ = s.gyroWriter.Flush()
 	}

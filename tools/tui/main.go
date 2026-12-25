@@ -28,11 +28,24 @@ var (
 	colDim     = lipgloss.Color("#6C7A89")
 	colWhite   = lipgloss.Color("#EEF4FF")
 	colBgDark  = lipgloss.Color("#0B0E17")
+	colAmber   = lipgloss.Color("#FF9E00")
 
 	styleTitleBadge = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(colBgDark).
 			Background(colCyan).
+			Padding(0, 1)
+
+	styleRecBadge = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colWhite).
+			Background(colRed).
+			Padding(0, 1)
+
+	styleArmedBadge = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colBgDark).
+			Background(colAmber).
 			Padding(0, 1)
 
 	styleClockBadge = lipgloss.NewStyle().
@@ -224,7 +237,14 @@ func (s *StudioState) Start(ctx context.Context) {
 		s.mu.RLock()
 		h, cp := s.host, s.controlPort
 		s.mu.RUnlock()
-		srv, err := startRemoteProxy(s.cfg.remotePort, h, cp, s.Log)
+		srv, err := startRemoteProxy(s.cfg.remotePort, h, cp, s.Log, func() (bool, string) {
+			s.ToggleClipRecord()
+			rec, armed, elapsed, fname, _ := s.sinks.RecordingStatus()
+			if rec || armed {
+				return true, fmt.Sprintf("CLIP %s", fname)
+			}
+			return false, fmt.Sprintf("SAVED %s (%s)", fname, formatDurationClock(elapsed))
+		})
 		if err != nil {
 			s.Log("REMOTE BRIDGE ERR: " + err.Error())
 		} else {
@@ -284,10 +304,28 @@ func (s *StudioState) FireShutter() {
 	s.Log("SHUTTER TRIGGERED -> CAPTURE REQUEST SENT")
 }
 
-func (s *StudioState) ToggleRec() {
+func (s *StudioState) ToggleClipRecord() {
+	if s.sinks == nil {
+		return
+	}
+	started := s.sinks.ToggleRecording()
+	if started {
+		s.mu.RLock()
+		isLive := s.streaming
+		s.mu.RUnlock()
+		if !isLive {
+			s.ApplyTether(true)
+		}
+	}
+}
+
+func (s *StudioState) ToggleUplink() {
 	s.mu.RLock()
 	cur := s.streaming
 	s.mu.RUnlock()
+	if cur && s.sinks != nil {
+		s.sinks.StopRecording()
+	}
 	s.ApplyTether(!cur)
 }
 
@@ -533,9 +571,9 @@ func (s *StudioState) streamLoop(ctx context.Context) {
 				} else {
 					s.sinks.SetCodec("h264")
 				}
-				s.sinks.WriteVideo(pkt.Payload)
+				s.sinks.WriteVideoConfig(pkt.Payload)
 			case typeVideoFrame:
-				s.sinks.WriteVideo(pkt.Payload)
+				s.sinks.WriteVideoFrame(pkt.Payload, (pkt.Flags&flagKeyframe) != 0)
 				s.mu.Lock()
 				s.videoFrames++
 				s.mu.Unlock()
@@ -615,7 +653,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pulseUntil = m.tick + 10
 			go m.state.FireShutter()
 		case "r", "R":
-			go m.state.ToggleRec()
+			go m.state.ToggleClipRecord()
+		case "u", "U":
+			go m.state.ToggleUplink()
 		case "b", "B":
 			go m.state.ToggleBlackout()
 		case "o", "O":
@@ -635,6 +675,17 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func formatDurationClock(d time.Duration) string {
+	total := int(d.Seconds())
+	if total < 0 {
+		total = 0
+	}
+	hrs := total / 3600
+	mins := (total % 3600) / 60
+	secs := total % 60
+	return fmt.Sprintf("%02d:%02d:%02d", hrs, mins, secs)
 }
 
 func (m tuiModel) View() string {
@@ -667,6 +718,14 @@ func (m tuiModel) View() string {
 	st := s.statusJSON
 	s.mu.RUnlock()
 
+	var isRec, isArmed bool
+	var recElapsed time.Duration
+	var lastMkv string
+	var clipCount int
+	if s.sinks != nil {
+		isRec, isArmed, recElapsed, lastMkv, clipCount = s.sinks.RecordingStatus()
+	}
+
 	tether, _ := st["tether"].(map[string]any)
 	health, _ := st["health"].(map[string]any)
 	cam, _ := st["settings"].(map[string]any)
@@ -675,9 +734,23 @@ func (m tuiModel) View() string {
 	firing := m.tick <= m.pulseUntil
 	pulseGlyph := []string{"◉", "◎", "●", "◎"}[(m.tick/2)%4]
 	scanGlyph := []string{"◢", "◣", "◤", "◥"}[(m.tick/2)%4]
+	recDot := "●"
+	if (m.tick/4)%2 == 1 {
+		recDot = "○"
+	}
 
 	// ── TOP SCI-FI TELEMETRY HEADER ──────────────────────────────────────────
 	title := styleTitleBadge.Render("AOP-09 // BEHOLDER ARRAY :: TELEMETRY DECK")
+	var statePill string
+	switch {
+	case isRec:
+		statePill = " " + styleRecBadge.Render(fmt.Sprintf("%s CAPTURE %s", recDot, formatDurationClock(recElapsed)))
+	case isArmed:
+		statePill = " " + styleArmedBadge.Render(fmt.Sprintf("%s SYNCING IDR", scanGlyph))
+	default:
+		statePill = ""
+	}
+
 	var linkBadge string
 	if connected {
 		linkBadge = styleGreen.Render(fmt.Sprintf(" %s SYNC LOCK ", pulseGlyph))
@@ -685,8 +758,8 @@ func (m tuiModel) View() string {
 		linkBadge = styleYel.Render(fmt.Sprintf(" %s ACQUIRING ", scanGlyph))
 	}
 	clock := styleClockBadge.Render(time.Now().Format("15:04:05"))
-	gapW := maxInt(1, w-lipgloss.Width(title)-lipgloss.Width(linkBadge)-lipgloss.Width(clock))
-	header := title + strings.Repeat(" ", gapW) + linkBadge + clock
+	gapW := maxInt(1, w-lipgloss.Width(title)-lipgloss.Width(statePill)-lipgloss.Width(linkBadge)-lipgloss.Width(clock))
+	header := title + statePill + strings.Repeat(" ", gapW) + linkBadge + clock
 
 	xport := fmt.Sprintf("RF-5G (%s:%d)", host, sPort)
 	if useUSB {
@@ -764,6 +837,9 @@ func (m tuiModel) View() string {
 	if firing {
 		nStyle = styleYel
 		coreStyle = styleGreen
+	} else if isRec {
+		nStyle = styleRed
+		coreStyle = styleYel
 	} else if live {
 		nStyle = styleGreen
 		coreStyle = styleCyan
@@ -771,6 +847,8 @@ func (m tuiModel) View() string {
 	nodeGlyph := "◆"
 	if firing {
 		nodeGlyph = "★"
+	} else if isRec {
+		nodeGlyph = "◈"
 	}
 	arrayDiagram := []string{
 		"    " + nStyle.Render("["+nodeGlyph+" M1]") + styleLabel.Render("─────") + nStyle.Render("["+nodeGlyph+" M2]") + "   " + styleLabel.Render("CORE ") + styleCyan.Render(engLbl),
@@ -790,19 +868,29 @@ func (m tuiModel) View() string {
 		styleLabel.Render("DISPLAY ")+oledLine+styleLabel.Render("   SINK ")+rawLine,
 	)
 
+	leftBorderColor := colCyan
+	if isRec {
+		leftBorderColor = colAmber
+	}
 	leftPane := lipgloss.NewStyle().
 		Border(lipgloss.DoubleBorder()).
-		BorderForeground(colCyan).
+		BorderForeground(leftBorderColor).
 		Padding(0, 1).
 		Width(innerLeft).
 		Render(strings.Join(leftLines, "\n"))
 
 	var streamBadge string
-	if live {
-		streamBadge = styleRed.Render(fmt.Sprintf("%s UPLINK ACTIVE  %s %dx%d@%d", pulseGlyph, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS))
-	} else {
-		streamBadge = styleYel.Render("○ STANDBY — [R] TO ENGAGE UPLINK")
+	switch {
+	case isRec:
+		streamBadge = styleRed.Render(fmt.Sprintf("%s ARCHIVING  %s %dx%d@%d  [%s]", recDot, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS, formatDurationClock(recElapsed)))
+	case isArmed:
+		streamBadge = styleYel.Render(fmt.Sprintf("%s ARCHIVE ARMED :: SYNCING KEYFRAME", scanGlyph))
+	case live:
+		streamBadge = styleCyan.Render(fmt.Sprintf("%s MONITOR LIVE  %s %dx%d@%d  (STANDBY)", pulseGlyph, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS))
+	default:
+		streamBadge = styleLabel.Render("○ IDLE — [U] UPLINK  /  [R] ARCHIVE")
 	}
+
 	drops := int64(getFloat(tether["droppedVideoFrames"], 0))
 	relQ := int(getFloat(tether["reliableQueueDepth"], 0))
 	tgtMbps := int(getFloat(tether["currentBitrateMbps"], float64(prof.Bitrate)))
@@ -816,15 +904,28 @@ func (m tuiModel) View() string {
 	waveW := maxInt(20, innerRight-2)
 	wTop, wMid, wBot := makeWaveform3Row(hist, math.Max(float64(prof.Bitrate)*1.1, 15.0), waveW)
 
-	led := func(on bool, lbl string) string {
+	// Ambient waveform palette shift: cool Cyan/Magenta/Violet in Standby -> warm Crimson/Magenta/Amber while Archiving
+	waveTopStyle, waveMidStyle, waveBotStyle := styleCyan, styleMag, styleVio
+	rightBorderColor := colMagenta
+	if isRec {
+		waveTopStyle, waveMidStyle, waveBotStyle = styleYel, styleRed, styleMag
+		rightBorderColor = colRed
+	}
+
+	led := func(on bool, lbl string, activeStyle lipgloss.Style) string {
 		if on {
-			return styleGreen.Render("● " + lbl)
+			return activeStyle.Render("● " + lbl)
 		}
 		return styleLabel.Render("○ " + lbl)
 	}
-	mkvInfo := styleLabel.Render("ARCHIVE ") + styleLabel.Render("STANDBY")
-	if s.sinks != nil && s.sinks.LastMkvName() != "" {
-		mkvInfo = styleLabel.Render("ARCHIVE ") + styleVio.Render(s.sinks.LastMkvName())
+	var mkvInfo string
+	switch {
+	case isRec:
+		mkvInfo = styleLabel.Render("ARCHIVE ") + styleRed.Render(fmt.Sprintf("● WRITING %s (%s)", lastMkv, formatDurationClock(recElapsed)))
+	case lastMkv != "":
+		mkvInfo = styleLabel.Render("ARCHIVE ") + styleGreen.Render(fmt.Sprintf("✓ SAVED %s (clips:%d)", lastMkv, clipCount))
+	default:
+		mkvInfo = styleLabel.Render("ARCHIVE ") + styleLabel.Render("STANDBY — PRESS [R] TO START CLIP")
 	}
 
 	rightContent := strings.Join([]string{
@@ -834,18 +935,18 @@ func (m tuiModel) View() string {
 			styleLabel.Render(fmt.Sprintf(" / %dM  ", tgtMbps)) + styleVal.Render(fmt.Sprintf("%.1f Hz", curFPS)) +
 			styleLabel.Render("  ") + dropStyle.Render(dropTxt),
 		styleLabel.Render("VOLUME  ") + styleCyan.Render(fmt.Sprintf("%d pkts  //  %s  //  Q:%d", vFrames, formatBytes(totBytes), relQ)),
-		styleCyan.Render(wTop),
-		styleMag.Render(wMid),
-		styleVio.Render(wBot),
-		led(monOn, "NVDEC") + "  " + led(s.cfg.recordDir != "", "REC") + "  " +
-			led(s.cfg.rawOutDir != "", "NVME") + "  " + led(s.cfg.v4l2 != "", "V4L2") + "  " +
-			led(s.cfg.remotePort > 0, "BRIDGE"),
+		waveTopStyle.Render(wTop),
+		waveMidStyle.Render(wMid),
+		waveBotStyle.Render(wBot),
+		led(monOn, "NVDEC", styleGreen) + "  " + led(isRec, "CAPTURE", styleRed) + "  " +
+			led(s.cfg.rawOutDir != "", "NVME", styleCyan) + "  " + led(s.cfg.v4l2 != "", "V4L2", styleGreen) + "  " +
+			led(s.cfg.remotePort > 0, "BRIDGE", styleMag),
 		mkvInfo,
 	}, "\n")
 
 	rightPane := lipgloss.NewStyle().
 		Border(lipgloss.DoubleBorder()).
-		BorderForeground(colMagenta).
+		BorderForeground(rightBorderColor).
 		Padding(0, 1).
 		Width(innerRight).
 		Render(rightContent)
@@ -863,7 +964,9 @@ func (m tuiModel) View() string {
 			line = line[:w-6]
 		}
 		switch {
-		case strings.Contains(line, "RAW16") || strings.Contains(line, "SHUTTER"):
+		case strings.Contains(line, "ARCHIVE STARTED"):
+			renderedLogs = append(renderedLogs, styleRed.Render(line))
+		case strings.Contains(line, "ARCHIVE FINALIZED") || strings.Contains(line, "RAW16") || strings.Contains(line, "SHUTTER"):
 			renderedLogs = append(renderedLogs, styleGreen.Render(line))
 		case strings.Contains(line, "ERR") || strings.Contains(line, "FAIL"):
 			renderedLogs = append(renderedLogs, styleRed.Render(line))
@@ -878,17 +981,28 @@ func (m tuiModel) View() string {
 	for len(renderedLogs) < logLinesCap+1 {
 		renderedLogs = append(renderedLogs, "")
 	}
+	logBorderColor := colViolet
+	if isRec {
+		logBorderColor = colRed
+	}
 	logPane := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(colViolet).
+		BorderForeground(logBorderColor).
 		Padding(0, 1).
 		Width(maxInt(40, w-2)).
 		Render(strings.Join(renderedLogs, "\n"))
 
 	// ── SCI-FI COMMAND KEYCAPS ───────────────────────────────────────────────
+	recKeyLabel := "START REC"
+	recKeyStyle := styleKeycapYellow
+	if isRec || isArmed {
+		recKeyLabel = "STOP REC"
+		recKeyStyle = styleRecBadge
+	}
 	k1 := strings.Join([]string{
+		recKeyStyle.Render("R") + " " + recKeyLabel,
 		styleKeycapYellow.Render("SPACE") + " PULSE",
-		styleKeycapYellow.Render("R") + " UPLINK",
+		styleKeycapYellow.Render("U") + " UPLINK",
 		styleKeycapYellow.Render("B") + " DARK",
 		styleKeycapYellow.Render("O") + " NVME",
 		styleKeycapYellow.Render("M") + " MONITOR",
