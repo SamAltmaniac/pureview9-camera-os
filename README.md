@@ -122,7 +122,11 @@ nix run .#pureview-provision -- --apply
 nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 nix run .#pureview-restore
 
-# Wired USB-C 3.1 Studio Mode (4K30 HEVC 100 Mbps + OLED blackout + RTX NVDEC monitor + MKV/Gyroflow + RAM RAW16 offload):
+# Sci-Fi Always-On Studio Deck (Charmbracelet Bubble Tea TUI + RTX NVDEC monitor + MKV/Gyroflow + RAM RAW16 + Watch/iPhone bridge):
+nix run .#pureview-tui -- --profile usb-studio --blackout --raw-offload \
+  --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# Headless CLI — Wired USB-C 3.1 Studio Mode (4K30 HEVC 100 Mbps):
 nix run .#pureview-stream-rx -- --profile usb-studio --blackout --raw-offload \
   --record ./StudioCaptures --raw-out ./StudioCaptures/raw
 

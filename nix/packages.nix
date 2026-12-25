@@ -173,6 +173,26 @@ let
     };
   };
 
+  pureview-tui = pkgs.buildGoModule {
+    pname = "pureview-tui";
+    version = "1.0.0";
+    src = "${src}/tools/tui";
+    vendorHash = null;
+
+    nativeBuildInputs = [ makeWrapper ];
+
+    postInstall = ''
+      wrapProgram "$out/bin/pureview-tui" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}"
+    '';
+
+    meta = with lib; {
+      description = "AOP-09 Beholder Array — Charmbracelet Bubble Tea sci-fi telemetry deck & RTX NVDEC studio controller";
+      platforms = platforms.linux;
+      mainProgram = "pureview-tui";
+    };
+  };
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -182,10 +202,11 @@ let
       pureview-restore
       pureview-dng-receiver
       pureview-stream-rx
+      pureview-tui
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
+      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -199,6 +220,7 @@ in
     pureview-restore
     pureview-dng-receiver
     pureview-stream-rx
+    pureview-tui
     pureview9-tools
     ;
 }

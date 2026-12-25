@@ -227,6 +227,8 @@ class SinkManager:
         width: int,
         height: int,
         fps: int,
+        log_cb=None,
+        quiet_subprocs: bool = False,
     ):
         self.codec = codec
         self.hwdec = hwdec
@@ -237,6 +239,8 @@ class SinkManager:
         self.width = width
         self.height = height
         self.fps = fps
+        self.log_cb = log_cb or print
+        self.quiet_subprocs = quiet_subprocs
 
         self.monitor_proc: Optional[subprocess.Popen] = None
         self.v4l2_proc: Optional[subprocess.Popen] = None
@@ -244,11 +248,22 @@ class SinkManager:
         self.gyro_file = None
         self.started = False
         self.csd_cache: Optional[bytes] = None
+        self.last_mkv_path: Optional[Path] = None
 
         if self.raw_out_dir:
             self.raw_out_dir.mkdir(parents=True, exist_ok=True)
         if self.record_dir:
             self.record_dir.mkdir(parents=True, exist_ok=True)
+
+    def _spawn(self, cmd: list[str]) -> subprocess.Popen:
+        if self.quiet_subprocs:
+            return subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     def _start_video_sinks(self) -> None:
         if self.started:
@@ -269,11 +284,11 @@ class SinkManager:
                 "--title=PureView 9 Studio Monitor (RTX NVDEC)",
                 "-",
             ]
-            print(f"[+] Launching live monitor: {' '.join(mpv_cmd)}")
-            self.monitor_proc = subprocess.Popen(mpv_cmd, stdin=subprocess.PIPE)
+            self.log_cb(f"[+] Live monitor: mpv ({self.hwdec}, {lavf_fmt})")
+            self.monitor_proc = self._spawn(mpv_cmd)
 
         if self.v4l2_device:
-            ff_v4l2 = ["ffmpeg", "-hide_banner", "-loglevel", "warning"]
+            ff_v4l2 = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
             if self.hwdec in ("nvdec", "cuda"):
                 ff_v4l2 += ["-hwaccel", "cuda"]
             ff_v4l2 += [
@@ -285,27 +300,28 @@ class SinkManager:
                 "-f", "v4l2",
                 self.v4l2_device,
             ]
-            print(f"[+] Feeding virtual webcam {self.v4l2_device}: {' '.join(ff_v4l2)}")
-            self.v4l2_proc = subprocess.Popen(ff_v4l2, stdin=subprocess.PIPE)
+            self.log_cb(f"[+] Virtual webcam -> {self.v4l2_device}")
+            self.v4l2_proc = self._spawn(ff_v4l2)
 
         if self.record_dir:
             stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
             mkv_path = self.record_dir / f"PV9_{stamp}.mkv"
             gcsv_path = self.record_dir / f"PV9_{stamp}.gcsv"
+            self.last_mkv_path = mkv_path
             ff_rec = [
                 "ffmpeg",
                 "-hide_banner",
-                "-loglevel", "warning",
+                "-loglevel", "error",
+                "-use_wallclock_as_timestamps", "1",
                 "-fflags", "+genpts",
-                "-r", str(self.fps),
                 "-f", lavf_fmt,
                 "-i", "pipe:0",
                 "-c:v", "copy",
                 str(mkv_path),
             ]
-            print(f"[+] Recording zero-reencode cinema stream -> {mkv_path}")
-            print(f"[+] Recording Gyroflow IMU sidecar        -> {gcsv_path}")
-            self.record_proc = subprocess.Popen(ff_rec, stdin=subprocess.PIPE)
+            self.log_cb(f"[+] Recording MKV  -> {mkv_path}")
+            self.log_cb(f"[+] Recording IMU  -> {gcsv_path}")
+            self.record_proc = self._spawn(ff_rec)
             self.gyro_file = open(gcsv_path, "w", encoding="utf-8")
             self.gyro_file.write(
                 "GYROFLOW IMU LOG\n"
@@ -345,7 +361,7 @@ class SinkManager:
         tmp_path.write_bytes(dng_bytes)
         os.replace(tmp_path, final_path)
         mb = len(dng_bytes) / (1024.0 * 1024.0)
-        print(f"[+] Saved offloaded RAW16 DNG ({mb:.2f} MB) -> {final_path}")
+        self.log_cb(f"[+] RAW16 DNG ({mb:.2f} MB) -> {final_path.name}")
         return final_path
 
     def close(self) -> None:

@@ -70,6 +70,10 @@
             type = "app";
             program = "${pkgs.pureview-stream-rx}/bin/pureview-stream-rx";
           };
+          pureview-tui = {
+            type = "app";
+            program = "${pkgs.pureview-tui}/bin/pureview-tui";
+          };
         });
 
       devShells = forAllSystems (system:
@@ -118,7 +122,7 @@
 
             shellHook = ''
               echo "PureView 9 Camera OS — NixOS Host & RTX Studio Shell"
-              echo "  Tools: pureview-probe | pureview-provision | pureview-stream-rx | pureview-dng-receiver | pureview-restore"
+              echo "  Tools: pureview-tui (Sci-Fi Deck) | pureview-stream-rx | pureview-probe | pureview-provision | pureview-dng-receiver"
               echo "  Utils: adb | fastboot | mpv (NVDEC) | ffmpeg | jadx | apktool | exiftool | lsusb"
               echo "  Build Android APK: nix develop .#android-build"
             '';

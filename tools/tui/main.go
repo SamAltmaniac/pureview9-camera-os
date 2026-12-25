@@ -1,0 +1,1084 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+var (
+	// Cyberpunk 2077 / Night City Truecolor Palette
+	colCyan    = lipgloss.Color("#00F0FF")
+	colMagenta = lipgloss.Color("#FF006E")
+	colYellow  = lipgloss.Color("#FFE600")
+	colGreen   = lipgloss.Color("#00FF9F")
+	colRed     = lipgloss.Color("#FF2A55")
+	colViolet  = lipgloss.Color("#BD00FF")
+	colDim     = lipgloss.Color("#6C7A89")
+	colWhite   = lipgloss.Color("#EEF4FF")
+	colBgDark  = lipgloss.Color("#0B0E17")
+
+	styleTitleBadge = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colBgDark).
+			Background(colCyan).
+			Padding(0, 1)
+
+	styleClockBadge = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colBgDark).
+			Background(colMagenta).
+			Padding(0, 1)
+
+	styleKeycapYellow = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(colBgDark).
+				Background(colYellow).
+				Padding(0, 1)
+
+	styleKeycapCyan = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colBgDark).
+			Background(colCyan).
+			Padding(0, 1)
+
+	styleLabel = lipgloss.NewStyle().Foreground(colDim)
+	styleVal   = lipgloss.NewStyle().Bold(true).Foreground(colWhite)
+	styleCyan  = lipgloss.NewStyle().Bold(true).Foreground(colCyan)
+	styleMag   = lipgloss.NewStyle().Bold(true).Foreground(colMagenta)
+	styleGreen = lipgloss.NewStyle().Bold(true).Foreground(colGreen)
+	styleYel   = lipgloss.NewStyle().Bold(true).Foreground(colYellow)
+	styleRed   = lipgloss.NewStyle().Bold(true).Foreground(colRed)
+	styleVio   = lipgloss.NewStyle().Bold(true).Foreground(colViolet)
+)
+
+var (
+	sparkRunes  = []rune(" ▁▂▃▄▅▆▇█")
+	isoCycle    = []int{0, 100, 200, 400, 800, 1600, 3200}
+	shutterOpts = []struct {
+		Label string
+		Ns    int64
+	}{
+		{"AUTO", 0},
+		{"1/1000", 1_000_000},
+		{"1/250", 4_000_000},
+		{"1/60", 16_666_667},
+		{"1/30", 33_333_333},
+		{"1/15", 66_666_667},
+		{"1/4s", 250_000_000},
+		{"1s", 1_000_000_000},
+	}
+	engineCycle = []string{"LIGHT_5CAM_DIRECT", "FAST_CAMERA2_PRO", "HYBRID_STOCK_5CAM"}
+	presetCycle = []string{"FUSION_5CAM", "MONO_3CAM", "DEPTH_1200", "NONE"}
+)
+
+type cliConfig struct {
+	profile     string
+	usb         bool
+	host        string
+	port        int
+	controlPort int
+	codec       string
+	width       int
+	height      int
+	fps         int
+	bitrate     int
+	noAutoStart bool
+	blackout    bool
+	rawOffload  bool
+	hwdec       string
+	noMonitor   bool
+	v4l2        string
+	recordDir   string
+	rawOutDir   string
+	remotePort  int
+}
+
+type StudioState struct {
+	mu sync.RWMutex
+
+	cfg          cliConfig
+	prof         TransportProfile
+	useUSB       bool
+	host         string
+	streamPort   int
+	controlPort  int
+	streaming    bool
+	blackout     bool
+	rawOffload   bool
+	monitorOn    bool
+	connected    bool
+	videoFrames  int64
+	rawSaved     int64
+	totalBytes   int64
+	currentMbps  float64
+	currentFPS   float64
+	mbpsHistory  []float64
+	logs         []string
+	statusJSON   map[string]any
+	httpClient   *http.Client
+	sinks        *SinkManager
+	remoteProxy  *http.Server
+	cancel       context.CancelFunc
+	lastSampleT  time.Time
+	lastBytes    int64
+	lastFrames   int64
+}
+
+func NewStudioState(cfg cliConfig) *StudioState {
+	prof := transportProfiles[cfg.profile]
+	useUSB := cfg.usb || (prof.USB && cfg.host == "")
+	host := cfg.host
+	if host == "" && useUSB {
+		host = "127.0.0.1"
+	}
+	if cfg.codec != "" {
+		prof.Codec = cfg.codec
+	}
+	if cfg.width > 0 {
+		prof.Width = cfg.width
+	}
+	if cfg.height > 0 {
+		prof.Height = cfg.height
+	}
+	if cfg.fps > 0 {
+		prof.FPS = cfg.fps
+	}
+	if cfg.bitrate > 0 {
+		prof.Bitrate = cfg.bitrate
+	}
+	hist := make([]float64, 48)
+	return &StudioState{
+		cfg:         cfg,
+		prof:        prof,
+		useUSB:      useUSB,
+		host:        host,
+		streamPort:  cfg.port,
+		controlPort: cfg.controlPort,
+		streaming:   !cfg.noAutoStart,
+		blackout:    cfg.blackout,
+		rawOffload:  cfg.rawOffload,
+		monitorOn:   !cfg.noMonitor,
+		mbpsHistory: hist,
+		logs:        make([]string, 0, 200),
+		statusJSON:  map[string]any{},
+		httpClient:  &http.Client{Timeout: 4 * time.Second},
+		lastSampleT: time.Now(),
+	}
+}
+
+func (s *StudioState) Log(msg string) {
+	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), msg)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logs = append(s.logs, line)
+	if len(s.logs) > 200 {
+		s.logs = s.logs[len(s.logs)-200:]
+	}
+}
+
+func (s *StudioState) controlURL(path string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return fmt.Sprintf("http://%s:%d%s", s.host, s.controlPort, path)
+}
+
+func (s *StudioState) Start(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
+
+	if s.useUSB {
+		sp, err1 := adbForwardWithFallback(s.cfg.port, s.cfg.port, s.Log)
+		cp, err2 := adbForwardWithFallback(s.cfg.controlPort, s.cfg.controlPort, s.Log)
+		if err1 != nil {
+			s.Log("ADB STREAM ERR: " + err1.Error())
+		} else {
+			s.mu.Lock()
+			s.streamPort = sp
+			s.mu.Unlock()
+		}
+		if err2 != nil {
+			s.Log("ADB CTRL ERR: " + err2.Error())
+		} else {
+			s.mu.Lock()
+			s.controlPort = cp
+			s.mu.Unlock()
+		}
+		if err1 == nil && err2 == nil {
+			s.Log(fmt.Sprintf("USB-C TUNNEL LOCKED :: :%d (PV9S) / :%d (CTRL)", sp, cp))
+		}
+	}
+
+	if s.cfg.remotePort > 0 {
+		s.mu.RLock()
+		h, cp := s.host, s.controlPort
+		s.mu.RUnlock()
+		srv, err := startRemoteProxy(s.cfg.remotePort, h, cp, s.Log)
+		if err != nil {
+			s.Log("REMOTE BRIDGE ERR: " + err.Error())
+		} else {
+			s.remoteProxy = srv
+		}
+	}
+
+	s.sinks = NewSinkManager(
+		s.prof.Codec, s.cfg.hwdec, s.monitorOn,
+		s.cfg.v4l2, s.cfg.recordDir, s.cfg.rawOutDir, s.Log,
+	)
+
+	if s.streaming {
+		go s.ApplyTether(true)
+	}
+
+	go s.streamLoop(ctx)
+	go s.pollLoop(ctx)
+}
+
+func (s *StudioState) ApplyTether(wantStream bool) {
+	s.mu.Lock()
+	s.streaming = wantStream
+	p := s.prof
+	blk := s.blackout
+	raw := s.rawOffload
+	s.mu.Unlock()
+
+	payload := map[string]any{
+		"profile":         p.ID,
+		"videoStreaming":  wantStream,
+		"codec":           p.Codec,
+		"width":           p.Width,
+		"height":          p.Height,
+		"fps":             p.FPS,
+		"bitrateMbps":     p.Bitrate,
+		"adaptiveBitrate": p.Adaptive,
+		"rawOffloadOnly":  raw,
+		"oledBlackout":    blk,
+	}
+	if _, err := httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/tether"), payload); err != nil {
+		s.Log("CTRL ERR /api/tether: " + err.Error())
+		return
+	}
+	mode := "STANDBY"
+	if wantStream {
+		mode = "LIVE"
+	}
+	s.Log(fmt.Sprintf("SENSOR-HEAD -> %s [%s %dx%d@%d %dM]", mode, p.ID, p.Width, p.Height, p.FPS, p.Bitrate))
+}
+
+func (s *StudioState) FireShutter() {
+	if _, err := httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/capture"), map[string]any{}); err != nil {
+		s.Log("SHUTTER ERR: " + err.Error())
+		return
+	}
+	s.Log("SHUTTER TRIGGERED -> CAPTURE REQUEST SENT")
+}
+
+func (s *StudioState) ToggleRec() {
+	s.mu.RLock()
+	cur := s.streaming
+	s.mu.RUnlock()
+	s.ApplyTether(!cur)
+}
+
+func (s *StudioState) ToggleBlackout() {
+	s.mu.Lock()
+	s.blackout = !s.blackout
+	blk := s.blackout
+	cur := s.streaming
+	s.mu.Unlock()
+	s.ApplyTether(cur)
+	if blk {
+		s.Log("OLED BLACKOUT -> ENGAGED (0W COOL MODE)")
+	} else {
+		s.Log("OLED BLACKOUT -> AWAKE")
+	}
+}
+
+func (s *StudioState) ToggleRawOffload() {
+	s.mu.Lock()
+	s.rawOffload = !s.rawOffload
+	raw := s.rawOffload
+	cur := s.streaming
+	s.mu.Unlock()
+	s.ApplyTether(cur)
+	if raw {
+		s.Log("RAW16 TARGET -> HOST NVME (0B PHONE STORAGE)")
+	} else {
+		s.Log("RAW16 TARGET -> PHONE DISK")
+	}
+}
+
+func (s *StudioState) ToggleMonitor() {
+	if s.sinks == nil {
+		return
+	}
+	on := s.sinks.ToggleMonitor()
+	s.mu.Lock()
+	s.monitorOn = on
+	s.mu.Unlock()
+}
+
+func (s *StudioState) CycleProfile() {
+	s.mu.Lock()
+	idx := 0
+	for i, id := range profileOrder {
+		if id == s.prof.ID {
+			idx = i
+			break
+		}
+	}
+	nextID := profileOrder[(idx+1)%len(profileOrder)]
+	s.prof = transportProfiles[nextID]
+	cur := s.streaming
+	s.mu.Unlock()
+	s.ApplyTether(cur)
+}
+
+func (s *StudioState) patchSetting(patch map[string]any, label string) {
+	resp, err := httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/settings"), patch)
+	if err != nil {
+		s.Log("SETTINGS ERR: " + err.Error())
+		return
+	}
+	s.Log("CAM CTRL -> " + label)
+	if st, ok := resp["settings"]; ok {
+		s.mu.Lock()
+		s.statusJSON["settings"] = st
+		s.mu.Unlock()
+	}
+}
+
+func (s *StudioState) CycleISO() {
+	cur := int(getFloat(s.getNested("settings", "manualIso"), 0))
+	idx := 0
+	for i, v := range isoCycle {
+		if v == cur {
+			idx = i
+			break
+		}
+	}
+	nxt := isoCycle[(idx+1)%len(isoCycle)]
+	var val any = nil
+	lbl := "ISO AUTO"
+	if nxt > 0 {
+		val = nxt
+		lbl = fmt.Sprintf("ISO %d", nxt)
+	}
+	s.patchSetting(map[string]any{"manualIso": val}, lbl)
+}
+
+func (s *StudioState) CycleShutter() {
+	cur := int64(getFloat(s.getNested("settings", "manualExposureNs"), 0))
+	idx := 0
+	for i, opt := range shutterOpts {
+		if opt.Ns == cur {
+			idx = i
+			break
+		}
+	}
+	nxt := shutterOpts[(idx+1)%len(shutterOpts)]
+	var val any = nil
+	if nxt.Ns > 0 {
+		val = nxt.Ns
+	}
+	s.patchSetting(map[string]any{"manualExposureNs": val}, "SHUTTER "+nxt.Label)
+}
+
+func (s *StudioState) CycleEngine() {
+	cur := getString(s.getNested("settings", "engineMode"), engineCycle[0])
+	idx := 0
+	for i, v := range engineCycle {
+		if v == cur {
+			idx = i
+			break
+		}
+	}
+	nxt := engineCycle[(idx+1)%len(engineCycle)]
+	s.patchSetting(map[string]any{"engineMode": nxt}, "ENGINE "+nxt)
+}
+
+func (s *StudioState) CyclePreset() {
+	cur := getString(s.getNested("settings", "lightPreset"), presetCycle[0])
+	idx := 0
+	for i, v := range presetCycle {
+		if v == cur {
+			idx = i
+			break
+		}
+	}
+	nxt := presetCycle[(idx+1)%len(presetCycle)]
+	s.patchSetting(map[string]any{"lightPreset": nxt}, "ASIC PRESET "+nxt)
+}
+
+func (s *StudioState) getNested(k1, k2 string) any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.statusJSON[k1].(map[string]any)
+	if !ok {
+		return nil
+	}
+	return m[k2]
+}
+
+func (s *StudioState) pollLoop(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			st, err := httpJSON(s.httpClient, http.MethodGet, s.controlURL("/api/status"), nil)
+			now := time.Now()
+			s.mu.Lock()
+			if err == nil && st != nil {
+				s.statusJSON = st
+			}
+			dtSec := math.Max(0.2, now.Sub(s.lastSampleT).Seconds())
+			dBytes := s.totalBytes - s.lastBytes
+			dFrames := s.videoFrames - s.lastFrames
+			s.currentMbps = (float64(dBytes) * 8.0) / (dtSec * 1_000_000.0)
+			s.currentFPS = float64(dFrames) / dtSec
+			s.mbpsHistory = append(s.mbpsHistory[1:], s.currentMbps)
+			s.lastSampleT = now
+			s.lastBytes = s.totalBytes
+			s.lastFrames = s.videoFrames
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *StudioState) streamLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		s.mu.RLock()
+		addr := fmt.Sprintf("%s:%d", s.host, s.streamPort)
+		rcvbuf := s.prof.RcvBuf
+		s.mu.RUnlock()
+
+		conn, err := net.DialTimeout("tcp", addr, 4*time.Second)
+		if err != nil {
+			s.Log(fmt.Sprintf("LINK RETRY (%s) :: %v", addr, err))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(1500 * time.Millisecond):
+				continue
+			}
+		}
+
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+			_ = tc.SetReadBuffer(rcvbuf)
+		}
+		s.mu.Lock()
+		s.connected = true
+		s.mu.Unlock()
+		s.Log("PV9S LINK LOCKED -> " + addr)
+
+		for {
+			select {
+			case <-ctx.Done():
+				_ = conn.Close()
+				return
+			default:
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			pkt, err := readPV9SPacket(conn)
+			if err != nil {
+				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+					continue
+				}
+				s.Log("PV9S LINK INTERRUPTED :: " + err.Error())
+				break
+			}
+			s.mu.Lock()
+			s.totalBytes += int64(pv9sHeaderSize + len(pkt.Payload))
+			s.mu.Unlock()
+
+			switch pkt.Type {
+			case typeMetaJSON:
+				var meta map[string]any
+				if json.Unmarshal(pkt.Payload, &meta) == nil {
+					if codec := getString(meta["codec"], ""); codec != "" {
+						s.sinks.SetCodec(codec)
+					}
+					if msg := getString(meta["status"], ""); msg != "" {
+						s.Log("HAL :: " + msg)
+					} else if prof := getString(meta["profile"], ""); prof != "" {
+						s.Log(fmt.Sprintf("STREAM :: %s %s %dx%d@%d",
+							prof, strings.ToUpper(getString(meta["codec"], "")),
+							int(getFloat(meta["width"], 0)), int(getFloat(meta["height"], 0)),
+							int(getFloat(meta["fps"], 0))))
+					}
+				}
+			case typeVideoConfig:
+				if (pkt.Flags & flagHevc) != 0 {
+					s.sinks.SetCodec("hevc")
+				} else {
+					s.sinks.SetCodec("h264")
+				}
+				s.sinks.WriteVideo(pkt.Payload)
+			case typeVideoFrame:
+				s.sinks.WriteVideo(pkt.Payload)
+				s.mu.Lock()
+				s.videoFrames++
+				s.mu.Unlock()
+			case typeGyroBatch:
+				s.sinks.WriteGyro(pkt.Payload)
+			case typeRawDng:
+				if _, err := s.sinks.SaveRawDNG(pkt.Payload, pkt.TimestampNs); err != nil {
+					s.Log("RAW DNG SAVE ERR: " + err.Error())
+				} else {
+					s.mu.Lock()
+					s.rawSaved++
+					s.mu.Unlock()
+				}
+			}
+		}
+
+		_ = conn.Close()
+		s.mu.Lock()
+		s.connected = false
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+}
+
+func (s *StudioState) Shutdown() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.sinks != nil {
+		s.sinks.Close()
+	}
+	if s.remoteProxy != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+		_ = s.remoteProxy.Shutdown(ctx)
+		cancel()
+	}
+	_, _ = httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/tether"), map[string]any{
+		"videoStreaming": false,
+		"oledBlackout":   false,
+	})
+}
+
+// ── BUBBLE TEA MODEL ─────────────────────────────────────────────────────────
+
+type tickMsg time.Time
+
+type tuiModel struct {
+	state     *StudioState
+	width     int
+	height    int
+	tick      int
+	pulseUntil int
+}
+
+func (m tuiModel) Init() tea.Cmd {
+	return tea.Tick(150*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+	case tickMsg:
+		m.tick++
+		return m, tea.Tick(150*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "q", "Q", "ctrl+c", "esc":
+			return m, tea.Quit
+		case " ":
+			m.pulseUntil = m.tick + 10
+			go m.state.FireShutter()
+		case "r", "R":
+			go m.state.ToggleRec()
+		case "b", "B":
+			go m.state.ToggleBlackout()
+		case "o", "O":
+			go m.state.ToggleRawOffload()
+		case "m", "M":
+			m.state.ToggleMonitor()
+		case "p", "P":
+			go m.state.CycleProfile()
+		case "i", "I":
+			go m.state.CycleISO()
+		case "s", "S":
+			go m.state.CycleShutter()
+		case "e", "E":
+			go m.state.CycleEngine()
+		case "a", "A":
+			go m.state.CyclePreset()
+		}
+	}
+	return m, nil
+}
+
+func (m tuiModel) View() string {
+	w := m.width
+	h := m.height
+	if w < 60 {
+		w = 104
+	}
+	if h < 22 {
+		h = 32
+	}
+
+	s := m.state
+	s.mu.RLock()
+	connected := s.connected
+	curMbps := s.currentMbps
+	curFPS := s.currentFPS
+	vFrames := s.videoFrames
+	rawSaved := s.rawSaved
+	totBytes := s.totalBytes
+	prof := s.prof
+	useUSB := s.useUSB
+	host := s.host
+	sPort := s.streamPort
+	blkLocal := s.blackout
+	rawLocal := s.rawOffload
+	monOn := s.monitorOn
+	hist := append([]float64(nil), s.mbpsHistory...)
+	logs := append([]string(nil), s.logs...)
+	st := s.statusJSON
+	s.mu.RUnlock()
+
+	tether, _ := st["tether"].(map[string]any)
+	health, _ := st["health"].(map[string]any)
+	cam, _ := st["settings"].(map[string]any)
+
+	live := getBool(tether["videoStreaming"], false)
+	firing := m.tick <= m.pulseUntil
+	pulseGlyph := []string{"◉", "◎", "●", "◎"}[(m.tick/2)%4]
+	scanGlyph := []string{"◢", "◣", "◤", "◥"}[(m.tick/2)%4]
+
+	// ── TOP SCI-FI TELEMETRY HEADER ──────────────────────────────────────────
+	title := styleTitleBadge.Render("AOP-09 // BEHOLDER ARRAY :: TELEMETRY DECK")
+	var linkBadge string
+	if connected {
+		linkBadge = styleGreen.Render(fmt.Sprintf(" %s SYNC LOCK ", pulseGlyph))
+	} else {
+		linkBadge = styleYel.Render(fmt.Sprintf(" %s ACQUIRING ", scanGlyph))
+	}
+	clock := styleClockBadge.Render(time.Now().Format("15:04:05"))
+	gapW := maxInt(1, w-lipgloss.Width(title)-lipgloss.Width(linkBadge)-lipgloss.Width(clock))
+	header := title + strings.Repeat(" ", gapW) + linkBadge + clock
+
+	xport := fmt.Sprintf("RF-5G (%s:%d)", host, sPort)
+	if useUSB {
+		xport = fmt.Sprintf("USB-3.1 (%s:%d)", host, sPort)
+	}
+	bridgeTxt := "BRIDGE: OFF"
+	if s.cfg.remotePort > 0 {
+		bridgeTxt = fmt.Sprintf("REMOTE BUS :%d", s.cfg.remotePort)
+	}
+	subHeader := styleCyan.Render("LINK "+xport) + styleLabel.Render("  //  ") +
+		styleYel.Render("BUS "+strings.ToUpper(prof.ID)) + styleLabel.Render("  //  ") +
+		styleMag.Render(bridgeTxt)
+
+	// ── TWO-COLUMN SCI-FI CONTROL PANELS ─────────────────────────────────────
+	leftW := (w - 1) / 2
+	rightW := w - leftW - 1
+	innerLeft := maxInt(30, leftW-4)
+	innerRight := maxInt(30, rightW-4)
+
+	engLbl := getString(cam["engineLabel"], getString(cam["engineMode"], "5-NODE FUSION"))
+	preLbl := getString(cam["lightPresetLabel"], getString(cam["lightPreset"], "LUX-5"))
+	isoVal := int(getFloat(cam["manualIso"], 0))
+	isoStr := "AUTO"
+	if isoVal > 0 {
+		isoStr = fmt.Sprintf("%d", isoVal)
+	}
+	expStr := formatShutter(int64(getFloat(cam["manualExposureNs"], 0)))
+
+	bat := int(getFloat(health["batteryPercent"], -1))
+	pwr := getString(health["powerSource"], "--")
+	batRatio := 0.0
+	batStr := "--%"
+	if bat >= 0 {
+		batRatio = float64(bat) / 100.0
+		batStr = fmt.Sprintf("%d%% %s", bat, pwr)
+	}
+	batStyle := styleGreen
+	if bat >= 0 && bat <= 15 {
+		batStyle = styleRed
+	} else if bat >= 0 && bat < 40 {
+		batStyle = styleYel
+	}
+
+	tempC := getFloat(health["tempC"], -1)
+	tempRatio := 0.0
+	tempStr := "--.-°C"
+	tempStyle := styleCyan
+	if tempC >= 0 {
+		tempRatio = (tempC - 20.0) / 35.0
+		if tempC >= 45.0 {
+			tempStyle = styleRed
+			tempStr = fmt.Sprintf("%.1f°C CRIT", tempC)
+		} else if tempC >= 41.0 {
+			tempStyle = styleYel
+			tempStr = fmt.Sprintf("%.1f°C WARN", tempC)
+		} else {
+			tempStr = fmt.Sprintf("%.1f°C NOM", tempC)
+		}
+	}
+
+	blkOn := getBool(tether["oledBlackout"], blkLocal)
+	rawOnly := getBool(tether["rawOffloadOnly"], rawLocal)
+	oledLine := styleYel.Render("PANEL ACTIVE")
+	if blkOn {
+		oledLine = styleGreen.Render("DARKENED 0W")
+	}
+	rawLine := styleVal.Render(fmt.Sprintf("LOCAL (%d)", int(getFloat(st["mediaCount"], 0))))
+	if rawOnly {
+		rawLine = styleCyan.Render(fmt.Sprintf("NVME DIRECT (%d)", rawSaved))
+	}
+
+	// Animated 5-Node Hexagonal Optical Array Diagram
+	nStyle := styleCyan
+	coreStyle := styleMag
+	if firing {
+		nStyle = styleYel
+		coreStyle = styleGreen
+	} else if live {
+		nStyle = styleGreen
+		coreStyle = styleCyan
+	}
+	nodeGlyph := "◆"
+	if firing {
+		nodeGlyph = "★"
+	}
+	arrayDiagram := []string{
+		"    " + nStyle.Render("["+nodeGlyph+" M1]") + styleLabel.Render("─────") + nStyle.Render("["+nodeGlyph+" M2]") + "   " + styleLabel.Render("CORE ") + styleCyan.Render(engLbl),
+		"       " + styleLabel.Render("╲   ") + coreStyle.Render("("+pulseGlyph+" LUX)") + styleLabel.Render("   ╱") + "      " + styleLabel.Render("MATX ") + styleMag.Render(preLbl),
+		"    " + nStyle.Render("["+nodeGlyph+" R1]") + styleLabel.Render("─") + nStyle.Render("["+nodeGlyph+" M3]") + styleLabel.Render("─") + nStyle.Render("["+nodeGlyph+" R2]") + "   " + styleLabel.Render("GAIN ") + styleVal.Render(fmt.Sprintf("%s // %s", isoStr, expStr)),
+	}
+
+	leftLines := []string{
+		styleMag.Render("▸ SENSOR ARRAY // LUX CAPACITOR"),
+	}
+	leftLines = append(leftLines, arrayDiagram...)
+	leftLines = append(leftLines,
+		"",
+		styleLabel.Render("CELL    ")+batStyle.Render("["+makeBar(batRatio, 14)+"] "+batStr),
+		styleLabel.Render("THERMAL ")+tempStyle.Render("["+makeBar(tempRatio, 14)+"] "+tempStr),
+		"",
+		styleLabel.Render("DISPLAY ")+oledLine+styleLabel.Render("   SINK ")+rawLine,
+	)
+
+	leftPane := lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(colCyan).
+		Padding(0, 1).
+		Width(innerLeft).
+		Render(strings.Join(leftLines, "\n"))
+
+	var streamBadge string
+	if live {
+		streamBadge = styleRed.Render(fmt.Sprintf("%s UPLINK ACTIVE  %s %dx%d@%d", pulseGlyph, strings.ToUpper(prof.Codec), prof.Width, prof.Height, prof.FPS))
+	} else {
+		streamBadge = styleYel.Render("○ STANDBY — [R] TO ENGAGE UPLINK")
+	}
+	drops := int64(getFloat(tether["droppedVideoFrames"], 0))
+	relQ := int(getFloat(tether["reliableQueueDepth"], 0))
+	tgtMbps := int(getFloat(tether["currentBitrateMbps"], float64(prof.Bitrate)))
+	dropStyle := styleGreen
+	dropTxt := "0 LOSS"
+	if drops > 0 {
+		dropStyle = styleRed
+		dropTxt = fmt.Sprintf("%d DROP", drops)
+	}
+
+	waveW := maxInt(20, innerRight-2)
+	wTop, wMid, wBot := makeWaveform3Row(hist, math.Max(float64(prof.Bitrate)*1.1, 15.0), waveW)
+
+	led := func(on bool, lbl string) string {
+		if on {
+			return styleGreen.Render("● " + lbl)
+		}
+		return styleLabel.Render("○ " + lbl)
+	}
+	mkvInfo := styleLabel.Render("ARCHIVE ") + styleLabel.Render("STANDBY")
+	if s.sinks != nil && s.sinks.LastMkvName() != "" {
+		mkvInfo = styleLabel.Render("ARCHIVE ") + styleVio.Render(s.sinks.LastMkvName())
+	}
+
+	rightContent := strings.Join([]string{
+		styleCyan.Render("▸ OPTICAL UPLINK // NVDEC-2000"),
+		streamBadge,
+		styleLabel.Render("FLOW    ") + styleGreen.Render(fmt.Sprintf("%5.1f Mbps", curMbps)) +
+			styleLabel.Render(fmt.Sprintf(" / %dM  ", tgtMbps)) + styleVal.Render(fmt.Sprintf("%.1f Hz", curFPS)) +
+			styleLabel.Render("  ") + dropStyle.Render(dropTxt),
+		styleLabel.Render("VOLUME  ") + styleCyan.Render(fmt.Sprintf("%d pkts  //  %s  //  Q:%d", vFrames, formatBytes(totBytes), relQ)),
+		styleCyan.Render(wTop),
+		styleMag.Render(wMid),
+		styleVio.Render(wBot),
+		led(monOn, "NVDEC") + "  " + led(s.cfg.recordDir != "", "REC") + "  " +
+			led(s.cfg.rawOutDir != "", "NVME") + "  " + led(s.cfg.v4l2 != "", "V4L2") + "  " +
+			led(s.cfg.remotePort > 0, "BRIDGE"),
+		mkvInfo,
+	}, "\n")
+
+	rightPane := lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(colMagenta).
+		Padding(0, 1).
+		Width(innerRight).
+		Render(rightContent)
+
+	topRow := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane)
+
+	// ── SYSTEM BUS LOG STREAM ────────────────────────────────────────────────
+	topH := lipgloss.Height(topRow)
+	logLinesCap := maxInt(3, h-topH-7)
+	startIdx := maxInt(0, len(logs)-logLinesCap)
+	var renderedLogs []string
+	renderedLogs = append(renderedLogs, styleYel.Render("▸ SYSTEM BUS // EVENT STREAM"))
+	for _, line := range logs[startIdx:] {
+		if len(line) > w-6 {
+			line = line[:w-6]
+		}
+		switch {
+		case strings.Contains(line, "RAW16") || strings.Contains(line, "SHUTTER"):
+			renderedLogs = append(renderedLogs, styleGreen.Render(line))
+		case strings.Contains(line, "ERR") || strings.Contains(line, "FAIL"):
+			renderedLogs = append(renderedLogs, styleRed.Render(line))
+		case strings.Contains(line, "HAL ::") || strings.Contains(line, "ASIC"):
+			renderedLogs = append(renderedLogs, styleMag.Render(line))
+		case strings.Contains(line, "LOCKED") || strings.Contains(line, "ONLINE") || strings.Contains(line, "LIVE"):
+			renderedLogs = append(renderedLogs, styleCyan.Render(line))
+		default:
+			renderedLogs = append(renderedLogs, styleVal.Render(line))
+		}
+	}
+	for len(renderedLogs) < logLinesCap+1 {
+		renderedLogs = append(renderedLogs, "")
+	}
+	logPane := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colViolet).
+		Padding(0, 1).
+		Width(maxInt(40, w-2)).
+		Render(strings.Join(renderedLogs, "\n"))
+
+	// ── SCI-FI COMMAND KEYCAPS ───────────────────────────────────────────────
+	k1 := strings.Join([]string{
+		styleKeycapYellow.Render("SPACE") + " PULSE",
+		styleKeycapYellow.Render("R") + " UPLINK",
+		styleKeycapYellow.Render("B") + " DARK",
+		styleKeycapYellow.Render("O") + " NVME",
+		styleKeycapYellow.Render("M") + " MONITOR",
+		styleKeycapYellow.Render("P") + " BUS",
+	}, "  ")
+	k2 := strings.Join([]string{
+		styleKeycapCyan.Render("I") + " GAIN",
+		styleKeycapCyan.Render("S") + " GATE",
+		styleKeycapCyan.Render("E") + " CORE",
+		styleKeycapCyan.Render("A") + " MATRIX",
+		styleKeycapCyan.Render("Q") + " HALT",
+	}, "  ")
+
+	return lipgloss.JoinVertical(lipgloss.Left, header, subHeader, topRow, logPane, k1, k2)
+}
+
+func makeWaveform3Row(vals []float64, maxVal float64, width int) (string, string, string) {
+	if maxVal < 1 {
+		maxVal = 1
+	}
+	slice := vals
+	if len(slice) > width {
+		slice = slice[len(slice)-width:]
+	}
+	pad := width - len(slice)
+	var top, mid, bot strings.Builder
+	for i := 0; i < pad; i++ {
+		top.WriteRune(' ')
+		mid.WriteRune(' ')
+		bot.WriteRune('▁')
+	}
+	for _, v := range slice {
+		r := v / maxVal
+		if r < 0 {
+			r = 0
+		}
+		if r > 1 {
+			r = 1
+		}
+		// 24 vertical sub-levels across 3 rows (8 levels per row)
+		lvl := int(math.Round(r * 24.0))
+		b := minInt(8, lvl)
+		m := minInt(8, maxInt(0, lvl-8))
+		t := minInt(8, maxInt(0, lvl-16))
+		if b == 0 {
+			bot.WriteRune('▁')
+		} else {
+			bot.WriteRune(sparkRunes[b])
+		}
+		mid.WriteRune(sparkRunes[m])
+		top.WriteRune(sparkRunes[t])
+	}
+	return top.String(), mid.String(), bot.String()
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func makeBar(ratio float64, width int) string {
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	filled := int(math.Round(ratio * float64(width)))
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+func makeSparkline(vals []float64, maxVal float64, width int) string {
+	if maxVal < 1 {
+		maxVal = 1
+	}
+	slice := vals
+	if len(slice) > width {
+		slice = slice[len(slice)-width:]
+	}
+	var sb strings.Builder
+	for i := len(slice); i < width; i++ {
+		sb.WriteRune(' ')
+	}
+	for _, v := range slice {
+		r := v / maxVal
+		if r < 0 {
+			r = 0
+		}
+		if r > 1 {
+			r = 1
+		}
+		idx := int(math.Round(r * float64(len(sparkRunes)-1)))
+		sb.WriteRune(sparkRunes[idx])
+	}
+	return sb.String()
+}
+
+func formatShutter(ns int64) string {
+	if ns <= 0 {
+		return "AUTO"
+	}
+	if ns >= 900_000_000 {
+		return fmt.Sprintf("%.1fs", float64(ns)/1e9)
+	}
+	return fmt.Sprintf("1/%d", maxInt(1, int(math.Round(1e9/float64(ns)))))
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024.0)
+	case n < 1024*1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024.0*1024.0))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1024.0*1024.0*1024.0))
+	}
+}
+
+func getString(v any, def string) string {
+	if s, ok := v.(string); ok && s != "" {
+		return s
+	}
+	return def
+}
+
+func getFloat(v any, def float64) float64 {
+	if f, ok := v.(float64); ok {
+		return f
+	}
+	return def
+}
+
+func getBool(v any, def bool) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return def
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func main() {
+	var cfg cliConfig
+	flag.StringVar(&cfg.profile, "profile", "usb-studio", "Transport profile: usb-studio, usb-1080p60, wifi-5g, wifi-safe")
+	flag.BoolVar(&cfg.usb, "usb", false, "Force USB-C adb forward")
+	flag.StringVar(&cfg.host, "host", "", "Phone IP for wifi-* profiles")
+	flag.IntVar(&cfg.port, "port", 9095, "PV9S stream port")
+	flag.IntVar(&cfg.controlPort, "control-port", 8080, "Phone HTTP control port")
+	flag.StringVar(&cfg.codec, "codec", "", "Override codec: hevc or h264")
+	flag.IntVar(&cfg.width, "width", 0, "Override width")
+	flag.IntVar(&cfg.height, "height", 0, "Override height")
+	flag.IntVar(&cfg.fps, "fps", 0, "Override FPS")
+	flag.IntVar(&cfg.bitrate, "bitrate", 0, "Override bitrate in Mbps")
+	flag.BoolVar(&cfg.noAutoStart, "no-auto-start", false, "Do not auto-start video stream")
+	flag.BoolVar(&cfg.blackout, "blackout", false, "Start with phone OLED blackout enabled")
+	flag.BoolVar(&cfg.rawOffload, "raw-offload", false, "Stream RAW16 DNG straight to NVMe (0B phone storage)")
+	flag.StringVar(&cfg.hwdec, "hwdec", "nvdec", "mpv/ffmpeg hardware decode backend (default: nvdec)")
+	flag.BoolVar(&cfg.noMonitor, "no-monitor", false, "Start without launching mpv monitor")
+	flag.StringVar(&cfg.v4l2, "v4l2", "", "Optional v4l2loopback device (e.g. /dev/video10)")
+	flag.StringVar(&cfg.recordDir, "record", "", "Directory for zero-reencode .mkv + Gyroflow .gcsv")
+	flag.StringVar(&cfg.rawOutDir, "raw-out", "./StudioCaptures/raw", "Directory for incoming RAW16 .dng")
+	flag.IntVar(&cfg.remotePort, "remote-port", 8088, "LAN bridge port for Apple Watch / iPhone (0=off)")
+	flag.Parse()
+
+	prof, ok := transportProfiles[cfg.profile]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "Unknown profile %q (choose: usb-studio, usb-1080p60, wifi-5g, wifi-safe)\n", cfg.profile)
+		os.Exit(2)
+	}
+	if !prof.USB && !cfg.usb && cfg.host == "" {
+		fmt.Fprintf(os.Stderr, "Profile %q requires --host <phone-ip>\n", cfg.profile)
+		os.Exit(2)
+	}
+
+	state := NewStudioState(cfg)
+	state.Start(context.Background())
+	defer state.Shutdown()
+
+	p := tea.NewProgram(tuiModel{state: state}, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
+		os.Exit(1)
+	}
+}
