@@ -234,6 +234,20 @@ class LightVendorBridge(private val cameraManager: CameraManager) {
             }
         }
 
+        // 3. Built-in verified Nokia 9 PureView (AOP_sprout / 00WW_5_25Y) Light ASIC keys
+        if (preset == LightVendorPreset.FUSION_5CAM) {
+            val verifiedKeys = listOf(
+                Triple("co.light.stacked_capture_state", "int32", 1),
+                Triple("com.qti.chi.multicamerasensorconfig.sensorsyncmodeconfig", "byte", 1)
+            )
+            for ((kName, kType, kVal) in verifiedKeys) {
+                if (applied.any { it.startsWith("$kName=") }) continue
+                if (tryApplyDynamicVendorKey(builder, node, kName, kType, kVal)) {
+                    applied.add("$kName=$kVal")
+                }
+            }
+        }
+
         return AppliedTagReport(preset.id, applied, skipped)
     }
 

@@ -127,7 +127,7 @@ if [[ "$TRACE_CAPTURE" -eq 1 ]]; then
   kill "$LOGCAT_PID" 2>/dev/null || true
   wait "$LOGCAT_PID" 2>/dev/null || true
   trap - EXIT
-  grep -iE "light|camx|chi|camera|dng|asic|depth|bokeh|hmd|vendor" "${OUT_DIR}/capture_trace_full.log" \
+  grep -a -iE "light|camx|chi|camera|dng|asic|depth|bokeh|hmd|vendor" "${OUT_DIR}/capture_trace_full.log" \
     > "${OUT_DIR}/capture_trace_filtered.log" || true
   echo "[+] Saved capture trace to ${OUT_DIR}/capture_trace_filtered.log"
 fi

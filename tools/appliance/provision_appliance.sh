@@ -174,7 +174,7 @@ BLOAT_PACKAGES=(
   com.evenwell.autoregistration
 )
 
-PROTECTED_REGEX="^(com\.hmdglobal\.camera2|com\.hmdglobal\.app\.camera|co\.light\..*|com\.android\.providers\.media|com\.android\.bluetooth|com\.android\.settings|com\.android\.systemui)$"
+PROTECTED_REGEX="^(com\.hmdglobal\.camera2(\..*)?|com\.hmdglobal\.app\.camera|co\.light\..*|com\.evenwell\.whitebalance(\..*)?|com\.qti\.service\.colorservice|com\.android\.providers\.media|com\.android\.bluetooth|com\.android\.settings|com\.android\.systemui)$"
 
 for pkg in "${BLOAT_PACKAGES[@]}"; do
   if [[ "$pkg" =~ $PROTECTED_REGEX ]]; then
