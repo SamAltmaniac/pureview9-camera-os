@@ -122,12 +122,19 @@ nix run .#pureview-provision -- --apply
 nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 nix run .#pureview-restore
 
-# Tethered USB-C Studio Mode (OLED blackout on phone + NVIDIA RTX NVDEC live monitor + zero-reencode MKV/Gyroflow + RAM RAW16 DNG offload):
-nix run .#pureview-stream-rx -- --usb --blackout --raw-offload \
+# Wired USB-C 3.1 Studio Mode (4K30 HEVC 100 Mbps + OLED blackout + RTX NVDEC monitor + MKV/Gyroflow + RAM RAW16 offload):
+nix run .#pureview-stream-rx -- --profile usb-studio --blackout --raw-offload \
   --record ./StudioCaptures --raw-out ./StudioCaptures/raw
 
-# Also feed /dev/video10 virtual webcam (requires hardware.pureview9.virtualWebcam.enable = true):
-nix run .#pureview-stream-rx -- --usb --blackout --v4l2 /dev/video10
+# Wired USB-C 1080p60 (80 Mbps HEVC) + virtual webcam /dev/video10 (requires hardware.pureview9.virtualWebcam.enable = true):
+nix run .#pureview-stream-rx -- --profile usb-1080p60 --blackout --v4l2 /dev/video10
+
+# Wireless 5 GHz Wi-Fi Mode (1080p30 HEVC 28 Mbps with adaptive bitrate + lossless RAW/Gyro + auto-reconnect):
+nix run .#pureview-stream-rx -- --profile wifi-5g --host <phone-ip> --reconnect \
+  --blackout --raw-offload --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# Wireless Long-Range / Crowded RF Safe Mode (720p30 HEVC 10 Mbps adaptive down to 4 Mbps):
+nix run .#pureview-stream-rx -- --profile wifi-safe --host <phone-ip> --reconnect
 
 # Full Android APK build shell (JDK 17, Gradle, Android SDK 34, NixOS-patched aapt2 override):
 nix develop .#android-build

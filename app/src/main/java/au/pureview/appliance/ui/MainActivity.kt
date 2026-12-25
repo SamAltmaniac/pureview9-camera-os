@@ -106,7 +106,8 @@ class MainActivity : Activity() {
         pv9sServer = TetherStreamServer(
             port = TetherStreamServer.DEFAULT_PORT,
             onClientConnected = { videoEncoder.requestKeyFrame() },
-            onClientCountChanged = { runOnUiThread { refreshTetherUi() } }
+            onClientCountChanged = { runOnUiThread { refreshTetherUi() } },
+            onQueuePressure = { fillRatio -> videoEncoder.onTransportQueuePressure(fillRatio) }
         )
         videoEncoder = TetherVideoEncoder(pv9sServer)
         imuStreamer = ImuGyroStreamer(this, pv9sServer)
@@ -592,15 +593,20 @@ class MainActivity : Activity() {
             put("serverRunning", pv9sServer.isRunning)
             put("videoStreaming", videoEncoder.isRunning)
             put("clients", pv9sServer.connectedClientCount)
+            put("profile", cfg.profile.id)
             put("codec", if (cfg.useHevc) "hevc" else "h264")
             put("width", cfg.width)
             put("height", cfg.height)
             put("fps", cfg.fps)
             put("bitrateMbps", cfg.bitrateBps / 1_000_000)
+            put("currentBitrateMbps", videoEncoder.getCurrentBitrateBps() / 1_000_000)
+            put("adaptiveBitrate", cfg.adaptiveBitrate)
             put("rawOffloadOnly", cameraEngine.tetherRawOffloadOnly)
             put("oledBlackout", oledBlackoutActive)
             put("videoFramesSent", pv9sServer.getVideoFramesSent())
+            put("droppedVideoFrames", pv9sServer.getDroppedVideoFrames())
             put("rawFramesSent", pv9sServer.getRawFramesSent())
+            put("reliableQueueDepth", pv9sServer.getMaxReliableQueueDepth())
             put("bytesSent", pv9sServer.getTotalBytesSent())
         }
     }
@@ -617,14 +623,21 @@ class MainActivity : Activity() {
         } else {
             videoEncoder.isRunning
         }
+        val baseProfile = TetherVideoEncoder.TransportProfile.fromId(payload.optString("profile", ""))
+            ?: tetherStreamConfig.profile
+        val baseCfg = if (payload.has("profile")) baseProfile.toConfig() else tetherStreamConfig
+
         val newCfg = TetherVideoEncoder.Config(
-            width = payload.optInt("width", tetherStreamConfig.width).coerceIn(640, 3840),
-            height = payload.optInt("height", tetherStreamConfig.height).coerceIn(480, 2160),
-            fps = payload.optInt("fps", tetherStreamConfig.fps).coerceIn(15, 60),
-            bitrateBps = (payload.optInt("bitrateMbps", tetherStreamConfig.bitrateBps / 1_000_000)
-                .coerceIn(5, 150)) * 1_000_000,
-            useHevc = payload.optString("codec", if (tetherStreamConfig.useHevc) "hevc" else "h264")
-                .equals("hevc", ignoreCase = true)
+            profile = baseProfile,
+            width = payload.optInt("width", baseCfg.width).coerceIn(640, 3840),
+            height = payload.optInt("height", baseCfg.height).coerceIn(480, 2160),
+            fps = payload.optInt("fps", baseCfg.fps).coerceIn(15, 60),
+            bitrateBps = (payload.optInt("bitrateMbps", baseCfg.bitrateBps / 1_000_000)
+                .coerceIn(4, 150)) * 1_000_000,
+            minBitrateBps = baseCfg.minBitrateBps,
+            useHevc = payload.optString("codec", if (baseCfg.useHevc) "hevc" else "h264")
+                .equals("hevc", ignoreCase = true),
+            adaptiveBitrate = payload.optBoolean("adaptiveBitrate", baseCfg.adaptiveBitrate)
         )
         if (wantStream) {
             if (!videoEncoder.isRunning || newCfg != tetherStreamConfig) {
@@ -639,11 +652,12 @@ class MainActivity : Activity() {
     private fun refreshTetherUi() {
         val clients = pv9sServer.connectedClientCount
         val cfg = videoEncoder.activeConfig
-        val codecName = if (cfg.useHevc) "HEVC" else "H.264"
+        val curMbps = videoEncoder.getCurrentBitrateBps() / 1_000_000
+        val drops = pv9sServer.getDroppedVideoFrames()
         val state = if (videoEncoder.isRunning) {
-            "LIVE $codecName ${cfg.width}x${cfg.height} @ ${cfg.bitrateBps / 1_000_000}Mbps | Clients: $clients"
+            "LIVE [${cfg.profile.id}] ${cfg.width}x${cfg.height}@${cfg.fps} ${curMbps}Mbps | Drops:$drops | Clients:$clients"
         } else {
-            "Standby | Clients: $clients"
+            "Standby [${tetherStreamConfig.profile.id}] | Clients: $clients"
         }
         txtTetherStreamDetails.text = "Tethered GPU Sensor-Head (:${pv9sServer.port}): $state"
         btnToggleTetherStream.text = if (videoEncoder.isRunning) "PV9S Video: ON" else "PV9S Video: OFF"

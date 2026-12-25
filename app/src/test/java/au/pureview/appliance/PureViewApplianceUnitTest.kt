@@ -156,6 +156,14 @@ class PureViewApplianceUnitTest {
                 assertEquals(123456789L, p3.timestampNs)
                 assertEquals(fakeDng.toList(), p3.payload.toList())
             }
+            assertEquals(
+                au.pureview.appliance.stream.TetherVideoEncoder.TransportProfile.WIFI_5G,
+                au.pureview.appliance.stream.TetherVideoEncoder.TransportProfile.fromId("wifi-5g")
+            )
+            assertEquals(
+                au.pureview.appliance.stream.TetherVideoEncoder.TransportProfile.USB_STUDIO,
+                au.pureview.appliance.stream.TetherVideoEncoder.TransportProfile.fromId("usb-studio")
+            )
         } finally {
             server.stop()
         }

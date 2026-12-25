@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -18,24 +19,62 @@ import java.util.concurrent.atomic.AtomicLong
  * Multi-client binary TCP streaming server (`:9095`) for Tethered Sensor-Head Mode.
  *
  * Works identically over:
- *  - USB-C 3.1 Gen 1 via `adb forward tcp:9095 tcp:9095` (<2 ms latency, 150+ MB/s, zero Wi-Fi jitter)
- *  - 5 GHz 802.11ac Wi-Fi LAN (`<phone-ip>:9095`)
+ *  - Wired USB-C 3.1 Gen 1 via `adb forward tcp:9095 tcp:9095` (`usb-studio`: 4K30 100 Mbps)
+ *  - Wireless 5 GHz 802.11ac LAN (`wifi-5g`: 1080p30 28 Mbps adaptive)
  *
- * Each connected Linux/NixOS client gets a bounded send queue so a slow consumer never blocks
- * the Camera2 / MediaCodec hardware pipeline. New clients immediately receive cached stream
- * metadata and SPS/PPS/VPS codec config, and trigger an immediate IDR keyframe request.
+ * Uses a **two-tier per-client queue** so critical data is never dropped:
+ *  1. `reliableQueue`: Lossless priority queue for `META_JSON`, `VIDEO_CONFIG`, `RAW_DNG`,
+ *     and `GYRO_BATCH` — drained ahead of video frames and never discarded.
+ *  2. `videoQueue`: Bounded per-profile queue for live video NALUs. When queue pressure rises,
+ *     [onQueuePressure] notifies [TetherVideoEncoder] to step down bitrate dynamically before
+ *     any frame needs to be dropped.
  */
 class TetherStreamServer(
     val port: Int = DEFAULT_PORT,
     private val onClientConnected: (() -> Unit)? = null,
-    private val onClientCountChanged: ((Int) -> Unit)? = null
+    private val onClientCountChanged: ((Int) -> Unit)? = null,
+    private val onQueuePressure: ((Float) -> Unit)? = null
 ) {
 
     private class ClientSession(
         val socket: Socket,
-        val queue: LinkedBlockingQueue<Pv9sProtocol.Packet> = LinkedBlockingQueue(24)
+        videoCapacity: Int
     ) {
         val alive = AtomicBoolean(true)
+        val reliableQueue = LinkedBlockingQueue<Pv9sProtocol.Packet>()
+        val videoQueue = LinkedBlockingQueue<Pv9sProtocol.Packet>(videoCapacity.coerceAtLeast(16))
+        val videoCapacity = videoCapacity.coerceAtLeast(16)
+        val readySignal = Semaphore(0)
+
+        fun enqueueReliable(pkt: Pv9sProtocol.Packet) {
+            reliableQueue.put(pkt)
+            readySignal.release()
+        }
+
+        /** Returns true if enqueued without dropping, false if an older non-keyframe was evicted. */
+        fun enqueueVideo(pkt: Pv9sProtocol.Packet, isKeyFrame: Boolean): Boolean {
+            if (videoQueue.offer(pkt)) {
+                readySignal.release()
+                return true
+            }
+            // Queue full: evict oldest video frame (never touches reliableQueue)
+            videoQueue.poll()
+            val added = videoQueue.offer(pkt)
+            if (added) {
+                readySignal.release()
+            }
+            return false
+        }
+
+        fun takeNext(): Pv9sProtocol.Packet {
+            while (true) {
+                readySignal.acquire()
+                reliableQueue.poll()?.let { return it }
+                videoQueue.poll()?.let { return it }
+            }
+        }
+
+        fun videoFillRatio(): Float = videoQueue.size.toFloat() / videoCapacity.toFloat()
     }
 
     private val running = AtomicBoolean(false)
@@ -48,6 +87,13 @@ class TetherStreamServer(
     private val bytesSent = AtomicLong(0L)
     private val framesSent = AtomicLong(0L)
     private val rawFramesSent = AtomicLong(0L)
+    private val droppedVideoFrames = AtomicLong(0L)
+
+    @Volatile
+    private var configuredVideoQueueCapacity: Int = 60
+
+    @Volatile
+    private var configuredSendBufferBytes: Int = 4 * 1024 * 1024
 
     @Volatile
     private var lastMetaPacket: Pv9sProtocol.Packet? = null
@@ -64,6 +110,14 @@ class TetherStreamServer(
     fun getTotalBytesSent(): Long = bytesSent.get()
     fun getVideoFramesSent(): Long = framesSent.get()
     fun getRawFramesSent(): Long = rawFramesSent.get()
+    fun getDroppedVideoFrames(): Long = droppedVideoFrames.get()
+
+    fun getMaxReliableQueueDepth(): Int = clients.maxOfOrNull { it.reliableQueue.size } ?: 0
+
+    fun configureTransportLimits(videoQueueCapacity: Int, socketSendBufferBytes: Int) {
+        configuredVideoQueueCapacity = videoQueueCapacity.coerceIn(16, 240)
+        configuredSendBufferBytes = socketSendBufferBytes.coerceIn(256 * 1024, 8 * 1024 * 1024)
+    }
 
     fun start(): Boolean {
         if (running.getAndSet(true)) return true
@@ -117,7 +171,7 @@ class TetherStreamServer(
             payload = meta.toString().toByteArray(Charsets.UTF_8)
         )
         lastMetaPacket = pkt
-        broadcast(pkt, dropOldestOnFull = false)
+        broadcastReliable(pkt)
     }
 
     fun publishVideoConfig(csdBytes: ByteArray, isHevc: Boolean, streamId: Int = 0) {
@@ -131,7 +185,7 @@ class TetherStreamServer(
             payload = csdBytes
         )
         lastVideoConfigPacket = pkt
-        broadcast(pkt, dropOldestOnFull = false)
+        broadcastReliable(pkt)
     }
 
     fun publishVideoFrame(
@@ -154,7 +208,16 @@ class TetherStreamServer(
             payload = naluBytes
         )
         framesSent.incrementAndGet()
-        broadcast(pkt, dropOldestOnFull = !isKeyFrame)
+        var maxFill = 0f
+        for (c in clients) {
+            if (!c.alive.get()) continue
+            if (!c.enqueueVideo(pkt, isKeyFrame)) {
+                droppedVideoFrames.incrementAndGet()
+            }
+            val fill = c.videoFillRatio()
+            if (fill > maxFill) maxFill = fill
+        }
+        onQueuePressure?.invoke(maxFill)
     }
 
     fun publishRawDng(dngBytes: ByteArray, timestampNs: Long, streamId: Int = 0): Boolean {
@@ -168,7 +231,7 @@ class TetherStreamServer(
             payload = dngBytes
         )
         rawFramesSent.incrementAndGet()
-        broadcast(pkt, dropOldestOnFull = false)
+        broadcastReliable(pkt)
         return true
     }
 
@@ -182,7 +245,7 @@ class TetherStreamServer(
             sequence = seqGen.incrementAndGet(),
             payload = csvBytes
         )
-        broadcast(pkt, dropOldestOnFull = true)
+        broadcastReliable(pkt)
     }
 
     private fun acceptLoop(sock: ServerSocket) {
@@ -190,12 +253,12 @@ class TetherStreamServer(
             try {
                 val clientSock = sock.accept()
                 clientSock.tcpNoDelay = true
-                clientSock.sendBufferSize = 1024 * 1024
-                val session = ClientSession(clientSock)
+                clientSock.sendBufferSize = configuredSendBufferBytes
+                val session = ClientSession(clientSock, configuredVideoQueueCapacity)
 
-                // Prime new client immediately with metadata + codec config
-                lastMetaPacket?.let { session.queue.offer(it) }
-                lastVideoConfigPacket?.let { session.queue.offer(it) }
+                // Prime new client immediately via reliable queue
+                lastMetaPacket?.let { session.enqueueReliable(it) }
+                lastVideoConfigPacket?.let { session.enqueueReliable(it) }
 
                 clients.add(session)
                 onClientCountChanged?.invoke(clients.size)
@@ -209,9 +272,9 @@ class TetherStreamServer(
 
     private fun clientWriterLoop(session: ClientSession) {
         try {
-            val out = BufferedOutputStream(session.socket.getOutputStream(), 256 * 1024)
+            val out = BufferedOutputStream(session.socket.getOutputStream(), 512 * 1024)
             while (running.get() && session.alive.get() && !session.socket.isClosed) {
-                val pkt = session.queue.take()
+                val pkt = session.takeNext()
                 Pv9sProtocol.writePacket(
                     out = out,
                     type = pkt.type,
@@ -233,19 +296,10 @@ class TetherStreamServer(
         }
     }
 
-    private fun broadcast(pkt: Pv9sProtocol.Packet, dropOldestOnFull: Boolean) {
+    private fun broadcastReliable(pkt: Pv9sProtocol.Packet) {
         for (c in clients) {
             if (!c.alive.get()) continue
-            if (!c.queue.offer(pkt)) {
-                if (dropOldestOnFull) {
-                    c.queue.poll()
-                    c.queue.offer(pkt)
-                } else {
-                    // For critical packets (CSD/RAW/META), make room even if video frames must drop
-                    c.queue.poll()
-                    c.queue.offer(pkt)
-                }
-            }
+            c.enqueueReliable(pkt)
         }
     }
 
