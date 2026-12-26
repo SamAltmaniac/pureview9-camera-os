@@ -816,11 +816,11 @@ def render_contact_sheet(
     for cid, cal in parsed.calibrations.items():
         geo = cal.get("geometry", {})
         bundles = geo.get("focus_bundles", [])
-        if not bundles:
+        ext_bundle = next((b for b in bundles if b.get("R") and b.get("t")), None)
+        if not ext_bundle:
             continue
-        b0 = bundles[0]
-        R = b0.get("R")
-        t = b0.get("t")
+        R = ext_bundle.get("R")
+        t = ext_bundle.get("t")
         if R and t:
             Rm = np.array(R, dtype=np.float64)
             tv = np.array(t, dtype=np.float64)
