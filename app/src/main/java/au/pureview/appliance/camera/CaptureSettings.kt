@@ -42,7 +42,16 @@ enum class RecordingProfile(
     val videoStabilization: Boolean,
     val rawOffloadOnly: Boolean,
     val oledBlackout: Boolean,
-    val recommendedStab: String
+    val recommendedStab: String,
+    val monochromeMode: Boolean = false,
+    val torchEnabled: Boolean = false,
+    val manualIso: Int? = null,
+    val manualExposureNs: Long? = null,
+    val manualFocusDiopters: Float? = null,
+    val videoWidthOverride: Int? = null,
+    val videoHeightOverride: Int? = null,
+    val videoFpsOverride: Int? = null,
+    val videoBitrateMbpsOverride: Int? = null
 ) {
     CINEMA_4K_GYRO(
         id = "cinema-4k-gyro",
@@ -121,6 +130,28 @@ enum class RecordingProfile(
         rawOffloadOnly = false,
         oledBlackout = false,
         recommendedStab = "gyroflow"
+    ),
+    SECURITY_NIGHT_CLOSE(
+        id = "security-night-close",
+        label = "Night Security / Blair Witch (Close)",
+        summary = "1080p24 gritty B&W ISP mono, ISO 3200, 1/24s shutter, close focus lock (0.8m), EIS OFF, OLED stealth blackout, optional torch",
+        transportProfileId = "usb-studio",
+        engineMode = EngineMode.FAST_CAMERA2_PRO,
+        lightPreset = LightVendorPreset.MONO_3CAM,
+        format = CaptureFormat.RAW_PLUS_JPEG,
+        videoStabilization = false,
+        rawOffloadOnly = true,
+        oledBlackout = true,
+        recommendedStab = "none",
+        monochromeMode = true,
+        torchEnabled = false,
+        manualIso = 3200,
+        manualExposureNs = 41_666_667L,
+        manualFocusDiopters = 1.25f,
+        videoWidthOverride = 1920,
+        videoHeightOverride = 1080,
+        videoFpsOverride = 24,
+        videoBitrateMbpsOverride = 18
     );
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -132,6 +163,15 @@ enum class RecordingProfile(
         put("lightPreset", lightPreset.name)
         put("format", format.name)
         put("videoStabilization", videoStabilization)
+        put("monochromeMode", monochromeMode)
+        put("torchEnabled", torchEnabled)
+        put("manualIso", manualIso ?: JSONObject.NULL)
+        put("manualExposureNs", manualExposureNs ?: JSONObject.NULL)
+        put("manualFocusDiopters", manualFocusDiopters ?: JSONObject.NULL)
+        put("videoWidth", videoWidthOverride ?: JSONObject.NULL)
+        put("videoHeight", videoHeightOverride ?: JSONObject.NULL)
+        put("videoFps", videoFpsOverride ?: JSONObject.NULL)
+        put("videoBitrateMbps", videoBitrateMbpsOverride ?: JSONObject.NULL)
         put("rawOffloadOnly", rawOffloadOnly)
         put("oledBlackout", oledBlackout)
         put("recommendedStab", recommendedStab)
@@ -157,6 +197,10 @@ data class CaptureSettings(
     val lightPreset: LightVendorPreset = LightVendorPreset.FUSION_5CAM,
     /** On-phone Camera2 electronic video stabilization (keep false for clean Gyroflow .gcsv!) */
     val videoStabilization: Boolean = false,
+    /** Hardware ISP B&W effect (CONTROL_EFFECT_MODE_MONO) + low noise reduction for gritty night-cam texture */
+    val monochromeMode: Boolean = false,
+    /** Dual-LED flash continuous torch mode for close-range dark-room / Blair Witch illumination */
+    val torchEnabled: Boolean = false,
     /** Currently applied multi-axis RecordingProfile id, or null when customized manually */
     val activePreset: String? = null,
     /** null = Auto ISO; otherwise explicit ISO (e.g., 100, 200, 400, 800, 1600, 3200) */
@@ -182,6 +226,8 @@ data class CaptureSettings(
         put("lightPreset", lightPreset.name)
         put("lightPresetLabel", lightPreset.label)
         put("videoStabilization", videoStabilization)
+        put("monochromeMode", monochromeMode)
+        put("torchEnabled", torchEnabled)
         put("activePreset", activePreset ?: JSONObject.NULL)
         put("manualIso", manualIso ?: JSONObject.NULL)
         put("manualExposureNs", manualExposureNs ?: JSONObject.NULL)

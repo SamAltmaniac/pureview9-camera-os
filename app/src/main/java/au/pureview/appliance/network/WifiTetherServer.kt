@@ -68,15 +68,23 @@ class WifiTetherServer(
                 lightPreset = profile.lightPreset,
                 format = profile.format,
                 videoStabilization = profile.videoStabilization,
+                monochromeMode = profile.monochromeMode,
+                torchEnabled = profile.torchEnabled,
+                manualIso = profile.manualIso,
+                manualExposureNs = profile.manualExposureNs,
+                manualFocusDiopters = profile.manualFocusDiopters,
                 activePreset = profile.id
             )
             applyRemoteSettings(updated)
-            val tether = configureTetherStream(
-                JSONObject()
-                    .put("profile", profile.transportProfileId)
-                    .put("rawOffloadOnly", profile.rawOffloadOnly)
-                    .put("oledBlackout", profile.oledBlackout)
-            )
+            val tetherPayload = JSONObject()
+                .put("profile", profile.transportProfileId)
+                .put("rawOffloadOnly", profile.rawOffloadOnly)
+                .put("oledBlackout", profile.oledBlackout)
+            profile.videoWidthOverride?.let { tetherPayload.put("width", it) }
+            profile.videoHeightOverride?.let { tetherPayload.put("height", it) }
+            profile.videoFpsOverride?.let { tetherPayload.put("fps", it) }
+            profile.videoBitrateMbpsOverride?.let { tetherPayload.put("bitrateMbps", it) }
+            val tether = configureTetherStream(tetherPayload)
             return JSONObject()
                 .put("preset", profile.toJson())
                 .put("settings", updated.toJson())
@@ -355,6 +363,22 @@ class WifiTetherServer(
                 json.optBoolean("videoStabilization", cur.videoStabilization)
             } else cur.videoStabilization
 
+            val mono = if (json.has("monochromeMode")) {
+                json.optBoolean("monochromeMode", cur.monochromeMode)
+            } else cur.monochromeMode
+
+            val torch = if (json.has("torchEnabled")) {
+                json.optBoolean("torchEnabled", cur.torchEnabled)
+            } else cur.torchEnabled
+
+            val focusDiopters = if (json.has("manualFocusDiopters")) {
+                if (json.isNull("manualFocusDiopters")) null
+                else {
+                    val v = json.optDouble("manualFocusDiopters", -1.0)
+                    if (v < 0.0) null else v.toFloat()
+                }
+            } else cur.manualFocusDiopters
+
             val activePreset = if (json.has("activePreset")) {
                 if (json.isNull("activePreset")) null else json.optString("activePreset", "").ifBlank { null }
             } else cur.activePreset
@@ -377,9 +401,12 @@ class WifiTetherServer(
                 format = fmt,
                 lightPreset = preset,
                 videoStabilization = eis,
+                monochromeMode = mono,
+                torchEnabled = torch,
                 activePreset = activePreset,
                 manualIso = iso,
-                manualExposureNs = expNs
+                manualExposureNs = expNs,
+                manualFocusDiopters = focusDiopters
             )
         }
 
@@ -537,6 +564,14 @@ class WifiTetherServer(
         <option value="0">EIS: OFF (Gyroflow)</option>
         <option value="1">EIS: ON (In-Cam)</option>
       </select>
+      <select id="selMono" onchange="pushSettings()">
+        <option value="0">Color</option>
+        <option value="1">Mono B&amp;W (Night)</option>
+      </select>
+      <select id="selTorch" onchange="pushSettings()">
+        <option value="0">Torch: OFF</option>
+        <option value="1">Torch: ON</option>
+      </select>
       <select id="selRecPreset" onchange="applyRecPreset()">
         <option value="">Recording Profile...</option>
         <option value="cinema-4k-gyro">4K30 Cinema (Gyroflow)</option>
@@ -545,6 +580,7 @@ class WifiTetherServer(
         <option value="scanner-5cam-3d">5-Cam 3D Scanner Station</option>
         <option value="monochrome-raw-studio">Fine-Art 3x Mono / L-RGB</option>
         <option value="lowlight-longrange">Low-Light / Safe RF</option>
+        <option value="security-night-close">Night Security / Blair Witch (Close)</option>
       </select>
     </div>
   </div>
@@ -576,8 +612,9 @@ async function pollStatus() {
     const d = await r.json();
     const s = d.settings;
     const eisTag = s.videoStabilization ? ' | EIS:ON' : ' | EIS:OFF';
+    const monoTag = s.monochromeMode ? ' | B&W' : '';
     document.getElementById('statusBadge').textContent =
-      s.engineLabel + ' | ' + s.formatLabel + eisTag + ' | Shots: ' + d.mediaCount + ' | Synced: ' + d.uploadSynced;
+      s.engineLabel + ' | ' + s.formatLabel + eisTag + monoTag + ' | Shots: ' + d.mediaCount + ' | Synced: ' + d.uploadSynced;
     syncingUi = true;
     document.getElementById('selMode').value = s.engineMode;
     document.getElementById('selPreset').value = s.lightPreset;
@@ -585,6 +622,8 @@ async function pollStatus() {
     document.getElementById('selIso').value = s.manualIso || 0;
     document.getElementById('selExp').value = s.manualExposureNs || 0;
     document.getElementById('selEis').value = s.videoStabilization ? '1' : '0';
+    document.getElementById('selMono').value = s.monochromeMode ? '1' : '0';
+    document.getElementById('selTorch').value = s.torchEnabled ? '1' : '0';
     document.getElementById('selRecPreset').value = s.activePreset || '';
     syncingUi = false;
   } catch (e) {}
@@ -601,6 +640,8 @@ async function pushSettings() {
       lightPreset: document.getElementById('selPreset').value,
       format: document.getElementById('selFormat').value,
       videoStabilization: document.getElementById('selEis').value === '1',
+      monochromeMode: document.getElementById('selMono').value === '1',
+      torchEnabled: document.getElementById('selTorch').value === '1',
       manualIso: iso > 0 ? iso : null,
       manualExposureNs: exp > 0 ? exp : null
     })
@@ -773,6 +814,7 @@ setInterval(poll, 2500);
         <option value="scanner-5cam-3d">5-Cam 3D Scanner</option>
         <option value="monochrome-raw-studio">3x Mono / L-RGB</option>
         <option value="lowlight-longrange">Low-Light / Safe RF</option>
+        <option value="security-night-close">Night Security / Blair Witch</option>
       </select>
     </div>
     <div class="row">
@@ -789,6 +831,17 @@ setInterval(poll, 2500);
       <select id="selEis" onchange="pushCamSettings()">
         <option value="0">OFF (Gyroflow)</option>
         <option value="1">ON (Stabilized)</option>
+      </select>
+    </div>
+    <div class="row">
+      <label>Look / Torch</label>
+      <select id="selMono" onchange="pushCamSettings()" style="min-width:105px;">
+        <option value="0">Color</option>
+        <option value="1">Night B&amp;W</option>
+      </select>
+      <select id="selTorch" onchange="pushCamSettings()" style="min-width:95px;">
+        <option value="0">Torch OFF</option>
+        <option value="1">Torch ON</option>
       </select>
     </div>
     <div class="row">
@@ -868,6 +921,8 @@ async function pollStatus() {
     document.getElementById('selRecPreset').value = s.activePreset || '';
     if (t.profile) document.getElementById('selProfile').value = t.profile;
     document.getElementById('selEis').value = s.videoStabilization ? '1' : '0';
+    document.getElementById('selMono').value = s.monochromeMode ? '1' : '0';
+    document.getElementById('selTorch').value = s.torchEnabled ? '1' : '0';
     document.getElementById('selIso').value = s.manualIso || 0;
     document.getElementById('selExp').value = s.manualExposureNs || 0;
     syncing = false;
@@ -918,16 +973,20 @@ async function pushCamSettings() {
   const iso = parseInt(document.getElementById('selIso').value, 10);
   const exp = parseInt(document.getElementById('selExp').value, 10);
   const eis = document.getElementById('selEis').value === '1';
+  const mono = document.getElementById('selMono').value === '1';
+  const torch = document.getElementById('selTorch').value === '1';
   await fetch('/api/settings', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({
       videoStabilization: eis,
+      monochromeMode: mono,
+      torchEnabled: torch,
       manualIso: iso > 0 ? iso : null,
       manualExposureNs: exp > 0 ? exp : null
     })
   });
-  setToast('Settings updated (EIS ' + (eis ? 'ON' : 'OFF') + ')');
+  setToast('Updated (EIS:' + (eis ? 'ON' : 'OFF') + (mono ? ' B&W' : '') + (torch ? ' TORCH' : '') + ')');
 }
 pollStatus();
 setInterval(pollStatus, 2000);

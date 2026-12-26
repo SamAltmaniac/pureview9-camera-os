@@ -417,6 +417,16 @@ def main() -> int:
         "scanner-5cam-3d": {"profile": "usb-studio", "blackout": False, "raw_offload": True, "eis": False},
         "monochrome-raw-studio": {"profile": "usb-studio", "blackout": False, "raw_offload": True, "eis": False},
         "lowlight-longrange": {"profile": "wifi-safe", "blackout": False, "raw_offload": False, "eis": False},
+        "security-night-close": {
+            "profile": "usb-studio",
+            "blackout": True,
+            "raw_offload": True,
+            "eis": False,
+            "width": 1920,
+            "height": 1080,
+            "fps": 24,
+            "bitrate": 18,
+        },
     }
 
     parser.add_argument(
@@ -471,6 +481,14 @@ def main() -> int:
         args.blackout = args.blackout or rp["blackout"]
         args.raw_offload = args.raw_offload or rp["raw_offload"]
         args.eis = args.eis or rp["eis"]
+        if args.width is None and "width" in rp:
+            args.width = rp["width"]
+        if args.height is None and "height" in rp:
+            args.height = rp["height"]
+        if args.fps is None and "fps" in rp:
+            args.fps = rp["fps"]
+        if args.bitrate is None and "bitrate" in rp:
+            args.bitrate = rp["bitrate"]
     prof = TRANSPORT_PROFILES[args.profile]
 
     use_usb = args.usb or (prof["usb"] and args.host is None)

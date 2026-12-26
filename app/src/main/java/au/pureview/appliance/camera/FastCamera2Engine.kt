@@ -414,11 +414,37 @@ class FastCamera2Engine(
         }
 
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+
+        // Hardware ISP Monochrome effect (gritty night-security B&W texture with raw sensor grain)
+        val availEffects = activeCharacteristics?.get(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS)
+        val monoSupported = availEffects != null && availEffects.contains(CameraMetadata.CONTROL_EFFECT_MODE_MONO)
+        builder.set(
+            CaptureRequest.CONTROL_EFFECT_MODE,
+            if (s.monochromeMode && monoSupported) CameraMetadata.CONTROL_EFFECT_MODE_MONO
+            else CameraMetadata.CONTROL_EFFECT_MODE_OFF
+        )
+
+        // Optional dual-LED continuous torch (close-range Blair Witch headlamp mode)
+        val hasFlash = activeCharacteristics?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        if (hasFlash) {
+            builder.set(
+                CaptureRequest.FLASH_MODE,
+                if (s.torchEnabled) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
+            )
+        }
+
         if (isStillCapture) {
             builder.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
             builder.set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation())
-            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            builder.set(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                if (s.monochromeMode) CameraMetadata.NOISE_REDUCTION_MODE_FAST
+                else CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
             builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+        } else if (s.monochromeMode) {
+            // Preserve gritty raw low-light grain instead of smartphone oil-painting denoise
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         }
 
         // Inject Light Lux Capacitor ASIC vendor tags when in Direct 5-Cam mode

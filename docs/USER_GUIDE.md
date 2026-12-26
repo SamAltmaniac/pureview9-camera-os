@@ -17,8 +17,9 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **Dedicated Camera OS Launcher** | `au.pureview.appliance` + `pureview-provision` | ✅ | ✅ | Android 10 user-0 debloat (reversible) | Verified on HW |
 | **4K30 100M / 1080p60 80M Video** | `PV9S` (`:9095`) + `pureview-tui` / `pureview-stream-rx` | ✅ | ✅ | USB-C 3.1 + RTX NVDEC (~1% CPU) | Verified on HW |
 | **Adaptive Wi-Fi Video (5G / Safe)** | `wifi-5g` (28M) / `wifi-safe` (10→4M) | ✅ | ✅ | 5 GHz / 2.4 GHz LAN, lossless RAW/IMU | Verified on HW |
-| **6 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether switch | Built & Tested |
+| **7 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether + night/torch switch | Built & Tested |
 | **In-Camera Real-Time EIS** | `FastCamera2Engine` (`V` key / `--eis` / Web & iPhone) | ✅ | ✅ | Snapdragon 845 Camera2 EIS | Built & Tested |
+| **Night Security B&W + Torch LED** | `security-night-close` (`N` B&W, `T` LED, `0.8m` focus lock) | ✅ | ✅ | ISP `CONTROL_EFFECT_MODE_MONO` + `FLASH_MODE_TORCH` | Built & Tested |
 | **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` | ✅ | ✅ | RTX GPU Gyroflow + Factory `K` + `vidstab` NVENC | Built & Tested |
 | **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` / `pureview-live-stab-gpu` | ✅ | ✅ | Live `PV9S` → CUDA/CPU warp → `v4l2`/mpv/MKV | Built & Tested |
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
@@ -152,10 +153,15 @@ Instead of juggling 8 separate flags every time you change shoots, use a **Recor
 | **`scanner-5cam-3d`** | `usb-studio` | 4K30 link + 5-Cam `.lri` | `LIGHT_5CAM_DIRECT` / `DEPTH_1200` | **OFF** | **ON** | OFF | Hardware `LOCK` tripod detect + `.pose.json` |
 | **`monochrome-raw-studio`** | `usb-studio` | 4K30 link + 5-Cam `.lri` | `LIGHT_5CAM_DIRECT` / `MONO_3CAM` | **OFF** | **ON** | OFF | Tripod / `pureview-lri-3d-gpu` L-RGB & 3-mono |
 | **`lowlight-longrange`** | `wifi-safe` | 720p30 10→4M adaptive | `FAST_CAMERA2_PRO` / `NONE` | **OFF** | OFF | OFF | Post-shoot Gyroflow (EIS off prevents dark smear) |
+| **`security-night-close`** | `usb-studio` *(or `--host` Wi-Fi)* | **1080p24 18M HEVC** *(gritty B&W ISP mono, ISO 3200, 1/24s, 0.8 m focus lock)* | `FAST_CAMERA2_PRO` / `MONO_3CAM` | **OFF** | **ON** | **ON** *(stealth)* | Raw handheld Blair Witch / security-cam (`T` toggles Torch LED) |
 
 ```bash
 # One-command cinema studio launch (4K30 100M, clean Gyroflow IMU, OLED blackout, NVMe RAW):
 nix run .#pureview-tui -- --preset cinema-4k-gyro --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# One-command Night Security / Blair Witch close-range mode (1080p24 B&W, ISO 3200, 1/24s, 0.8m focus lock, stealth OLED):
+nix run .#pureview-tui -- --preset security-night-close --remote-port 8088 --record ./StudioCaptures
+# Add --host <phone-ip> to run the exact same preset untethered handheld over 5 GHz Wi-Fi; press T for Torch LED!
 
 # One-command 1080p60 live webcam with in-camera EIS:
 nix run .#pureview-stream-rx -- --preset webcam-1080p60-eis --v4l2 /dev/video10
@@ -186,8 +192,10 @@ The `PV9S` binary protocol (`:9095`) uses a **two-tier per-client queue**:
 |---|---|---|
 | **`R`** | `REC / STOP` | Start/stop keyframe-aligned zero-reencode `.mkv` + 200 Hz Gyroflow `.gcsv` recording |
 | **`Space`** | `PULSE` | Fire single-sensor RAM RAW16 `.dng` (streamed straight to `--raw-out`, 0 B phone storage) |
-| **`X`** | `MODE` | Cycle the 6 unified multi-axis Recording Profiles (`cinema-4k-gyro`, `webcam-1080p60-eis`, etc.) |
+| **`X`** | `MODE` | Cycle the 7 unified multi-axis Recording Profiles (`cinema-4k-gyro`, `security-night-close`, etc.) |
 | **`V`** | `EIS` | Toggle on-phone Camera2 electronic video stabilization (`EIS` vs clean `GYRO`) |
+| **`T`** | `LED` | Toggle dual-LED continuous Torch (close-range Blair Witch spotlight / dark-room fill) |
+| **`N`** | `B&W` | Toggle hardware ISP Monochrome (`CONTROL_EFFECT_MODE_MONO` + raw low-NR grain) |
 | **`L`** | `5CAM` | Launch stock Nokia 5-camera app on phone with live `.lri` interceptor armed |
 | **`Z`** | `ZERO` | Zero relative barometer altitude (`ΔALT = 0.0m`) and 3D Hall magnetic baseline for 3D scanning |
 | **`W`** | `WEB` | Open the Web Studio UI in your default browser (`xdg-open`) |
@@ -374,14 +382,14 @@ All web UIs and REST/Shortcut endpoints are served directly from the phone on po
 | `GET /watch` | Apple Watch compact web remote HTML |
 | `GET /api/preview.jpg` | Single live JPEG frame from viewfinder |
 | `GET /api/status` | Full JSON: `settings` (incl. `videoStabilization`, `activePreset`), `eisSupported`, `tether`, `health`, `sensors`, `mediaCount`, upload stats |
-| `GET /api/presets` | List all 6 unified multi-axis Recording Profiles + current `activePreset` |
-| `POST /api/preset` | Apply a unified Recording Profile atomically (`{"preset": "cinema-4k-gyro"}`) across camera, EIS, tether, RAW offload, and OLED |
+| `GET /api/presets` | List all 7 unified multi-axis Recording Profiles + current `activePreset` |
+| `POST /api/preset` | Apply a unified Recording Profile atomically (`{"preset": "security-night-close"}`) across camera, EIS, mono/torch, exposure/focus, tether, RAW offload, and OLED |
 | `GET /api/sensors` | Dedicated live `RigSensorHub` JSON snapshot |
 | `POST /api/sensors/config` | Configure triggers (`waveToShootEnabled`, `magneticTriggerEnabled`, `magneticThresholdUt`, `zeroAltitude`, `zeroMagneticBaseline`) |
 | `POST /api/tether` | Configure/start/stop PV9S stream (`profile`, `videoStreaming`, `codec`, `width`, `height`, `fps`, `bitrateMbps`, `rawOffloadOnly`, `oledBlackout`) |
 | `POST /api/capture` | Fire single-sensor shutter |
 | `POST /api/launch-5cam` | Launch stock 5-camera engine (`com.hmdglobal.camera2`) with `.lri` interceptor armed |
-| `POST /api/settings` | Patch `manualIso`, `manualExposureNs`, `manualFocusDiopters`, `videoStabilization`, `engineMode`, `lightPreset`, `format` |
+| `POST /api/settings` | Patch `manualIso`, `manualExposureNs`, `manualFocusDiopters`, `videoStabilization`, `monochromeMode`, `torchEnabled`, `engineMode`, `lightPreset`, `format` |
 | `GET /api/media` / `GET /media/<name>` | List and download captured `.dng` / `.jpg` files |
 | `GET /api/probe` | Live Camera2 & Light ASIC vendor-tag reconnaissance JSON |
 

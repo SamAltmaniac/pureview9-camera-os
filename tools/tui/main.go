@@ -103,20 +103,26 @@ var (
 		"scanner-5cam-3d",
 		"monochrome-raw-studio",
 		"lowlight-longrange",
+		"security-night-close",
 	}
 	recPresets = map[string]struct {
 		Transport  string
 		Blackout   bool
 		RawOffload bool
 		EIS        bool
+		Width      int
+		Height     int
+		FPS        int
+		Bitrate    int
 		Label      string
 	}{
-		"cinema-4k-gyro":        {"usb-studio", true, true, false, "4K30 Cinema (Gyroflow)"},
-		"webcam-1080p60-eis":    {"usb-1080p60", true, false, true, "1080p60 Webcam (EIS)"},
-		"handheld-wifi-eis":     {"wifi-5g", false, false, true, "5GHz Handheld (EIS)"},
-		"scanner-5cam-3d":       {"usb-studio", false, true, false, "5-Cam 3D Scanner"},
-		"monochrome-raw-studio": {"usb-studio", false, true, false, "Fine-Art 3x Mono"},
-		"lowlight-longrange":    {"wifi-safe", false, false, false, "Low-Light / Safe RF"},
+		"cinema-4k-gyro":        {"usb-studio", true, true, false, 0, 0, 0, 0, "4K30 Cinema (Gyroflow)"},
+		"webcam-1080p60-eis":    {"usb-1080p60", true, false, true, 0, 0, 0, 0, "1080p60 Webcam (EIS)"},
+		"handheld-wifi-eis":     {"wifi-5g", false, false, true, 0, 0, 0, 0, "5GHz Handheld (EIS)"},
+		"scanner-5cam-3d":       {"usb-studio", false, true, false, 0, 0, 0, 0, "5-Cam 3D Scanner"},
+		"monochrome-raw-studio": {"usb-studio", false, true, false, 0, 0, 0, 0, "Fine-Art 3x Mono"},
+		"lowlight-longrange":    {"wifi-safe", false, false, false, 0, 0, 0, 0, "Low-Light / Safe RF"},
+		"security-night-close":  {"usb-studio", true, true, false, 1920, 1080, 24, 18, "Night Security / Blair Witch (Close)"},
 	}
 )
 
@@ -730,6 +736,10 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			go m.state.CyclePreset()
 		case "v", "V":
 			go m.state.ToggleEIS()
+		case "t", "T":
+			go m.state.ToggleTorch()
+		case "n", "N":
+			go m.state.ToggleMono()
 		case "x", "X":
 			go m.state.CycleRecordingPreset()
 		case "z", "Z":
@@ -749,6 +759,26 @@ func (s *StudioState) ToggleEIS() {
 	s.patchSetting(map[string]any{"videoStabilization": next}, lbl)
 }
 
+func (s *StudioState) ToggleTorch() {
+	cur := getBool(s.getNested("settings", "torchEnabled"), false)
+	next := !cur
+	lbl := "TORCH LED OFF"
+	if next {
+		lbl = "TORCH LED ON (CLOSE ILLUM)"
+	}
+	s.patchSetting(map[string]any{"torchEnabled": next}, lbl)
+}
+
+func (s *StudioState) ToggleMono() {
+	cur := getBool(s.getNested("settings", "monochromeMode"), false)
+	next := !cur
+	lbl := "COLOR ISP MODE"
+	if next {
+		lbl = "NIGHT B&W MONO ISP MODE"
+	}
+	s.patchSetting(map[string]any{"monochromeMode": next}, lbl)
+}
+
 func (s *StudioState) ApplyRecordingPreset(presetID string) {
 	rp, ok := recPresets[presetID]
 	if !ok {
@@ -761,6 +791,18 @@ func (s *StudioState) ApplyRecordingPreset(presetID string) {
 	}
 	s.mu.Lock()
 	if tp, exists := transportProfiles[rp.Transport]; exists {
+		if rp.Width > 0 {
+			tp.Width = rp.Width
+		}
+		if rp.Height > 0 {
+			tp.Height = rp.Height
+		}
+		if rp.FPS > 0 {
+			tp.FPS = rp.FPS
+		}
+		if rp.Bitrate > 0 {
+			tp.Bitrate = rp.Bitrate
+		}
 		s.prof = tp
 	}
 	s.blackout = rp.Blackout
@@ -1086,9 +1128,17 @@ func (m tuiModel) View() string {
 	}
 
 	eisOn := getBool(cam["videoStabilization"], false)
+	monoOn := getBool(cam["monochromeMode"], false)
+	torchOn := getBool(cam["torchEnabled"], false)
 	eisTag := styleCyan.Render("GYRO")
 	if eisOn {
 		eisTag = styleGreen.Render("EIS")
+	}
+	if monoOn {
+		eisTag += " " + styleMag.Render("B&W")
+	}
+	if torchOn {
+		eisTag += " " + styleYel.Render("LED")
 	}
 
 	leftLines = append(leftLines,
@@ -1221,6 +1271,8 @@ func (m tuiModel) View() string {
 		styleKeycapCyan.Render("L") + " 5CAM",
 		styleKeycapCyan.Render("Z") + " ZERO",
 		styleKeycapCyan.Render("V") + " EIS",
+		styleKeycapCyan.Render("T") + " LED",
+		styleKeycapCyan.Render("N") + " B&W",
 		styleKeycapCyan.Render("X") + " MODE",
 		styleKeycapCyan.Render("O") + " NVME",
 		styleKeycapCyan.Render("I") + " GAIN",
@@ -1424,7 +1476,7 @@ func maxInt(a, b int) int {
 
 func main() {
 	var cfg cliConfig
-	flag.StringVar(&cfg.preset, "preset", "", "Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange")
+	flag.StringVar(&cfg.preset, "preset", "", "Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange, security-night-close")
 	flag.BoolVar(&cfg.eis, "eis", false, "Enable on-phone Camera2 electronic video stabilization (keep off for Gyroflow)")
 	flag.StringVar(&cfg.profile, "profile", "usb-studio", "Transport profile: usb-studio, usb-1080p60, wifi-5g, wifi-safe")
 	flag.BoolVar(&cfg.usb, "usb", false, "Force USB-C adb forward")
@@ -1463,6 +1515,18 @@ func main() {
 		}
 		if !cfg.eis {
 			cfg.eis = rp.EIS
+		}
+		if cfg.width == 0 && rp.Width > 0 {
+			cfg.width = rp.Width
+		}
+		if cfg.height == 0 && rp.Height > 0 {
+			cfg.height = rp.Height
+		}
+		if cfg.fps == 0 && rp.FPS > 0 {
+			cfg.fps = rp.FPS
+		}
+		if cfg.bitrate == 0 && rp.Bitrate > 0 {
+			cfg.bitrate = rp.Bitrate
 		}
 	}
 
