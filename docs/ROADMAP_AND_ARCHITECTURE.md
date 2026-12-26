@@ -183,7 +183,7 @@ Parametric CAD (`pureview9_cage.scad`), hardware BOM & print/assembly plan (`BUI
 ## 6. Current Execution Order (See [`CHECKPOINT_PRE_RUST_PORT.md`](CHECKPOINT_PRE_RUST_PORT.md))
 
 1. **Completed & Verified on Hardware:** 5-camera `.lri` live capture (`pureview-tui` → `L`), `pureview-lri-unpack`, `pureview-lri-3d` (guided depth `240.8 mm` vs `270 mm` AF + black-level-exact L-RGB fusion), `RigSensorHub` 9-sensor `.pose.json`, 3-tier video stabilization, and 7 unified recording presets.
-2. **Active Next (Branch `feat/rust-wgpu-lab`):** Port `inspect`, `unpack`, `3d`, `stabilize` (built-in single-pass 200 Hz `.gcsv` GPU warp), and `live-stab` into a single **100% free Rust + `wgpu` (Vulkan Compute)** binary (`pureview-lab`) to eliminate unfree `torch-bin` (`~2.5 GiB`) and `gyroflow`/`mdk-sdk` (`~3.2 GiB` compile) on NixOS.
+2. **Completed on `feat/rust-wgpu-lab` (Full Parity Reached):** Ported all 5 host tools (`inspect`, `unpack`, `3d`, `stabilize` with built-in single-pass 200 Hz `.gcsv` GPU warp, and `live-stab`) into a single **100% free native Rust + `wgpu` (Vulkan Compute) + `rayon`** binary (`tools/pureview-lab/`, Nix-packaged via `rustPlatform.buildRustPackage` with zero unfree dependencies). Ready for real RTX 2000 Ada Vulkan test & merge to `main`.
 3. **Phase A Expansion (on `pureview-lab`):** Multi-station 3D scanner merger (`merge-scans`), 3-mono super-resolution, synthetic bokeh, and polarization/astro modes.
 4. **Phase C (Untethered NVMe Capture):** Verify USB-C PD + M.2 2230 NVMe hub on phone, build `NvmeStorageManager.kt` + `pureview-ingest`.
 5. **Phase D (Parametric 3D-Printed Rig):** Measure chosen NVMe dock/power bank/heatsink, export `.stl`s from `hardware/rig-openscad/pureview9_cage.scad`, print in PETG/ASA.

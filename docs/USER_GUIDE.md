@@ -20,12 +20,12 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **7 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether + night/torch switch | Built & Tested |
 | **In-Camera Real-Time EIS** | `FastCamera2Engine` (`V` key / `--eis` / Web & iPhone) | ✅ | ✅ | Snapdragon 845 Camera2 EIS | Built & Tested |
 | **Night Security B&W + Torch LED** | `security-night-close` (`N` B&W, `T` LED, `0.8m` focus lock) | ✅ | ✅ | ISP `CONTROL_EFFECT_MODE_MONO` + `FLASH_MODE_TORCH` | Built & Tested |
-| **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` | ✅ | ✅ | RTX GPU Gyroflow + Factory `K` + `vidstab` NVENC | Built & Tested |
-| **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` / `pureview-live-stab-gpu` | ✅ | ✅ | Live `PV9S` → CUDA/CPU warp → `v4l2`/mpv/MKV | Built & Tested |
+| **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` (`pureview-lab`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** single-pass 200 Hz `.gcsv` warp + NVENC + Factory `K` + `vidstab` | Built & Tested |
+| **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` (`pureview-lab live-stab`) | ✅ | ✅ | Live `PV9S` → **Rust+`wgpu` Vulkan** / Rayon CPU warp → `v4l2`/mpv/MKV | Built & Tested |
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
 | **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
-| **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` | ✅ | ✅ | 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` | Verified on HW |
-| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` / `pureview-lri-3d-gpu` (`.#gpu-lab`) | ✅ | ✅ | RTX CUDA / CPU 2D plane-sweep stereo, `.ply` 3D cloud, L-RGB fusion | Verified on HW |
+| **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` (`pureview-lab unpack`) | ✅ | ✅ | Native Rust+Rayon → 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` + `.npz` | Built & Tested |
+| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, guided depth, `.ply` cloud, L-RGB fusion | Built & Tested |
 | **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
 | **iPhone / Apple Watch / Web Remotes** | `:8080` bridged on `:8088` (`/`, `/remote`, `/watch/*`) | ✅ | ✅ | LAN HTTP + Shortcuts + Portrait iOS UI | Verified on HW |
 | **Bluetooth HID Remote Shutter** | `BluetoothShutterController` | ✅ | ✅ | Any BT clicker (cross-key debounced) | Verified on HW |
@@ -230,26 +230,27 @@ Because the Nokia 9 PureView intentionally omits floating hardware OIS to keep i
 
 2. **Post-Shoot Auto-Stabilizer + Factory Gyroflow Lens Profile (`pureview-stabilize`):**
    - Every recorded `.mkv` clip automatically writes a matching 200 Hz `icm4x6xx` `.gcsv` IMU log.
-   - `pureview-stabilize` generates an exact **Nokia 9 PureView Gyroflow lens profile** from the phone's factory A1 `K` intrinsics (`3277.07 px` scaled to 4K/1080p/720p, or read from your own `--calibration calibration.json`), then runs **Gyroflow CLI (RTX GPU)** automatically when `gyroflow` is on `PATH`, or falls back to **2-pass FFmpeg `vidstab` with NVIDIA NVENC (`hevc_nvenc`)**:
+   - Powered by our **100% free native Rust + `wgpu` (Vulkan Compute)** engine (`pureview-lab stabilize`), it automatically selects the built-in single-pass **`--engine gyro`** pipeline whenever `<clip>.gcsv` is present: **NVDEC decode → zero-phase-lag bidirectional 200 Hz quaternion SLERP (+ optional `--horizon-lock`) → RTX Vulkan GPU (or Rayon CPU) homography warp → `hevc_nvenc` encode** — with zero unfree dependencies (`mdk-sdk` / Gyroflow compilation completely eliminated!).
+   - Also exports exact **Nokia 9 PureView Gyroflow v1.0 lens profiles** (`--export-lens-profile`), skips already-stabilized `*_stab.*` files automatically, and retains `--engine vidstab` / `--engine gyroflow` options:
    ```bash
-   # Recommended — Real RTX GPU Gyroflow CLI (uses 200 Hz .gcsv + factory Nokia 9 K lens profile):
-   nix run .#pureview-stabilize-gyroflow -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+   # Recommended — 100% Free Native Rust + wgpu RTX Vulkan 200 Hz .gcsv Stabilizer + Horizon Lock:
+   nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --horizon-lock
 
-   # 100% free FFmpeg vidstab + NVIDIA NVENC fallback (no unfree mdk-sdk):
-   nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv
+   # Optical fallback (when no .gcsv exists):
+   nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --engine vidstab
 
    # Export the factory Nokia 9 Gyroflow lens profile JSON for Gyroflow GUI:
    nix run .#pureview-stabilize -- --export-lens-profile ./Nokia9_4K30_lens.json --profile-res 3840x2160
    ```
 
-3. **Real-Time RTX 2000 Live Gyro Stabilization (`pureview-live-stab` / `pureview-live-stab-gpu`):**
-   - Connects directly to the multi-client `PV9S` stream (`:9095`), integrates the live 200 Hz gyro + gravity vector with sample-rate-invariant SLERP smoothing (~2 frames / 33–66 ms latency), warps each frame via exact projective homography `H = K · R_corr · K⁻¹` on your **RTX 2000 Ada CUDA GPU** (or CPU fallback), and feeds `/dev/video10`, `mpv`, or `.mkv`:
+3. **Real-Time RTX 2000 Live Gyro Stabilization (`pureview-live-stab`):**
+   - Connects directly to the multi-client `PV9S` stream (`:9095`), integrates the live 200 Hz gyro + gravity vector with sample-rate-invariant SLERP smoothing (~2 frames / 33–66 ms latency), warps each frame via exact projective homography `H = K · R_corr · K⁻¹` on your **RTX 2000 Ada via Vulkan Compute (`wgpu`)** (with automatic multi-core `rayon` CPU fallback), and feeds `/dev/video10`, `mpv`, or `.mkv`:
    ```bash
-   # RTX 2000 CUDA live stabilized webcam + horizon lock (keep in-cam EIS OFF on phone):
-   nix develop .#gpu-lab -c pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock --preview
+   # 100% Free RTX Vulkan live stabilized webcam + horizon lock (keep in-cam EIS OFF on phone):
+   nix run .#pureview-live-stab -- --adb --v4l2 /dev/video10 --horizon-lock --preview
 
-   # Or 100% free CPU fallback:
-   nix run .#pureview-live-stab -- --adb --width 1280 --height 720 --preview
+   # Force CPU fallback if testing without GPU:
+   nix run .#pureview-live-stab -- --adb --device cpu --width 1280 --height 720 --preview
    ```
 
 ---
@@ -287,15 +288,14 @@ Creates `<lri_stem>_unpacked/` containing:
 
 Useful flags: `--out <dir>`, `--no-dng`, `--no-preview`, `--save-npz`, `--no-flip`.
 
-### 4.4 RTX 2000 CUDA 3D Scanner & 5-Sensor L-RGB Fusion Lab (`pureview-lri-3d`)
-Turns any captured `.lri` (or `_unpacked/` folder) into a **metric 3D point cloud, 16-bit depth map, 3D surface normals, and depth-warped 5-sensor L-RGB fused photograph** using the phone's real 25.80 mm hexagonal optical array:
+### 4.4 RTX 2000 Vulkan GPU 3D Scanner & 5-Sensor L-RGB Fusion Lab (`pureview-lri-3d`)
+Turns any captured `.lri` (or `_unpacked/` folder) into a **metric 3D point cloud, 16-bit depth map, 3D surface normals, and depth-warped 5-sensor L-RGB fused photograph** using our **100% free native Rust + `wgpu` (Vulkan Compute)** engine (`pureview-lab 3d`), which automatically runs on your **NVIDIA RTX 2000 Ada** via NixOS `/run/opengl-driver/lib` (with automatic multi-core `rayon` CPU fallback — zero PyTorch or unfree CUDA wheels!):
 
 ```bash
-# Option A — NVIDIA RTX CUDA GPU acceleration (recommended on RTX 2000 Ada):
-nix develop .#gpu-lab
-pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
+# Default — automatically uses RTX 2000 Ada via Vulkan Compute (wgpu), or multi-core Rayon CPU:
+nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
 
-# Option B — Instant 100% free CPU fallback (works directly from default shell):
+# Fast standard-resolution scan (800px x 64 planes):
 nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri
 ```
 
@@ -310,7 +310,7 @@ Creates `<lri_stem>_3d/` containing:
 | `depth_vis.png`, `normals.png`, `confidence.png` | Google Turbo inverse-depth visualization (near=red → far=blue), 3D surface normal map, and ZNCC stereo confidence mask. |
 | `scan_station.json` | Machine-readable station manifest merging optical stats with the capture's `RigSensorHub` `.pose.json` sidecar (9-DOF orientation, `ΔALT`, Lux, magnetic accessory slot). |
 
-Useful flags: `--device auto|cuda|torch-cpu|cpu`, `--stereo-width 1200`, `--planes 96`, `--min-depth-mm 150`, `--max-depth-mm 5000`, `--window 7`, `--conf-thresh 0.08`, `--units mm|m`, `-o <dir>`.
+Useful flags: `--device auto|gpu|wgpu|cpu`, `--stereo-width 1200`, `--planes 96`, `--min-depth-mm 150`, `--max-depth-mm 5000`, `--window 7`, `--conf-thresh 0.08`, `--units mm|m`, `-o <dir>`.
 
 ---
 

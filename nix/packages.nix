@@ -193,132 +193,77 @@ let
     };
   };
 
-  pureview-lri-inspect = stdenv.mkDerivation {
-    pname = "pureview-lri-inspect";
+  # 100% Free Native Rust + wgpu (Vulkan Compute) + Rayon CPU Lab
+  # Targets NVIDIA RTX 2000 Ada natively via NixOS /run/opengl-driver/lib + vulkan-loader
+  # with zero unfree dependencies (no torch-bin, no CUDA SDK, no mdk-sdk/Gyroflow compile).
+  pureview-lab = pkgs.rustPlatform.buildRustPackage {
+    pname = "pureview-lab";
     version = "1.0.0";
-    inherit src;
+    src = "${src}/tools/pureview-lab";
+    cargoLock.lockFile = "${src}/tools/pureview-lab/Cargo.lock";
 
     nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
 
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-lri" "$out/bin"
-      install -m 0755 tools/lri/inspect_lri.py "$out/libexec/pureview-lri/inspect_lri.py"
-      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-lri-inspect" \
-        --add-flags "$out/libexec/pureview-lri/inspect_lri.py"
-      runHook postInstall
+    postInstall = ''
+      wrapProgram "$out/bin/pureview-lab" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}" \
+        --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${lib.makeLibraryPath [ pkgs.vulkan-loader ]}"
     '';
 
     meta = with lib; {
-      description = "Inspector for Nokia 9 PureView Light .lri (LELR) 5-camera raw containers";
+      description = "100% Free Native Rust + wgpu (Vulkan Compute) 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView";
       platforms = platforms.linux;
-      mainProgram = "pureview-lri-inspect";
+      mainProgram = "pureview-lab";
     };
   };
 
-  lriPython = pkgs.python3.withPackages (ps: [ ps.numpy ps.scipy ps.pillow ]);
+  mkLabWrapper = pname: subcmd: description:
+    stdenv.mkDerivation {
+      inherit pname;
+      version = "1.0.0";
+      dontUnpack = true;
+      dontBuild = true;
+      nativeBuildInputs = [ makeWrapper ];
 
-  pureview-lri-unpack = stdenv.mkDerivation {
-    pname = "pureview-lri-unpack";
-    version = "1.0.0";
-    inherit src;
+      installPhase = ''
+        runHook preInstall
+        mkdir -p "$out/bin"
+        makeWrapper "${pureview-lab}/bin/pureview-lab" "$out/bin/${pname}" \
+          --add-flags "${subcmd}"
+        runHook postInstall
+      '';
 
-    nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
-
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-lri" "$out/bin"
-      install -m 0755 tools/lri/unpack_lri.py "$out/libexec/pureview-lri/unpack_lri.py"
-      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-lri-unpack" \
-        --add-flags "$out/libexec/pureview-lri/unpack_lri.py"
-      runHook postInstall
-    '';
-
-    meta = with lib; {
-      description = "Unpack Nokia 9 PureView 5-sensor Light .lri containers into 5x 16-bit Adobe DNGs, previews, 3D baseline contact sheet, and calibration.json";
-      platforms = platforms.linux;
-      mainProgram = "pureview-lri-unpack";
+      meta = with lib; {
+        inherit description;
+        platforms = platforms.linux;
+        mainProgram = pname;
+      };
     };
-  };
 
-  pureview-lri-3d = stdenv.mkDerivation {
-    pname = "pureview-lri-3d";
-    version = "1.0.0";
-    inherit src;
+  pureview-lri-inspect = mkLabWrapper
+    "pureview-lri-inspect"
+    "inspect"
+    "Native Rust inspector for Nokia 9 PureView Light .lri (LELR) 5-camera raw containers";
 
-    nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
+  pureview-lri-unpack = mkLabWrapper
+    "pureview-lri-unpack"
+    "unpack"
+    "Native Rust + Rayon unpacker for 5-sensor Light .lri into 5x 16-bit Adobe DNGs, previews, 3D baseline contact sheet, calibration.json, and raw_stack.npz";
 
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-lri" "$out/bin"
-      install -m 0755 tools/lri/unpack_lri.py "$out/libexec/pureview-lri/unpack_lri.py"
-      install -m 0755 tools/lri/lri_3d_lab.py "$out/libexec/pureview-lri/lri_3d_lab.py"
-      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-lri-3d" \
-        --add-flags "$out/libexec/pureview-lri/lri_3d_lab.py"
-      runHook postInstall
-    '';
+  pureview-lri-3d = mkLabWrapper
+    "pureview-lri-3d"
+    "3d"
+    "Native Rust + wgpu (Vulkan Compute) 5-camera 3D scanner & L-RGB fusion lab for Nokia 9 PureView .lri captures";
 
-    meta = with lib; {
-      description = "5-camera computational 3D scanner & L-RGB fusion lab for Nokia 9 PureView .lri captures (metric depth, binary .ply point cloud, normals, 5-sensor L-RGB fusion)";
-      platforms = platforms.linux;
-      mainProgram = "pureview-lri-3d";
-    };
-  };
+  pureview-stabilize = mkLabWrapper
+    "pureview-stabilize"
+    "stabilize"
+    "Native Rust + wgpu (Vulkan Compute) 200Hz .gcsv gyro stabilizer, factory Nokia 9 Gyroflow lens profile generator, and NVENC vidstab fallback";
 
-  pureview-stabilize = stdenv.mkDerivation {
-    pname = "pureview-stabilize";
-    version = "1.0.0";
-    inherit src;
-
-    nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
-
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-video" "$out/bin"
-      install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
-      install -m 0755 tools/video/live_gyro_stab.py "$out/libexec/pureview-video/live_gyro_stab.py"
-      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-stabilize" \
-        --add-flags "$out/libexec/pureview-video/stabilize_video.py" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.ffmpeg ]}"
-      runHook postInstall
-    '';
-
-    meta = with lib; {
-      description = "Auto-stabilizer & factory Nokia 9 Gyroflow lens profile generator (built-in 200Hz .gcsv gyro warp, Gyroflow CLI if present, and FFmpeg vidstab NVENC)";
-      platforms = platforms.linux;
-      mainProgram = "pureview-stabilize";
-    };
-  };
-
-  pureview-live-stab = stdenv.mkDerivation {
-    pname = "pureview-live-stab";
-    version = "1.0.0";
-    inherit src;
-
-    nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
-
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-video" "$out/bin"
-      install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
-      install -m 0755 tools/video/live_gyro_stab.py "$out/libexec/pureview-video/live_gyro_stab.py"
-      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-live-stab" \
-        --add-flags "$out/libexec/pureview-video/live_gyro_stab.py" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}"
-      runHook postInstall
-    '';
-
-    meta = with lib; {
-      description = "Real-time low-latency gyro stabilizer for live Nokia 9 PureView PV9S video streams (v4l2loopback / mpv / MKV)";
-      platforms = platforms.linux;
-      mainProgram = "pureview-live-stab";
-    };
-  };
+  pureview-live-stab = mkLabWrapper
+    "pureview-live-stab"
+    "live-stab"
+    "Native Rust + wgpu (Vulkan Compute) real-time low-latency gyro stabilizer for live Nokia 9 PureView PV9S video streams";
 
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
@@ -330,6 +275,7 @@ let
       pureview-dng-receiver
       pureview-stream-rx
       pureview-tui
+      pureview-lab
       pureview-lri-inspect
       pureview-lri-unpack
       pureview-lri-3d
@@ -338,7 +284,7 @@ let
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, LRI 3D scanner & fusion lab, video stabilizers, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
+      description = "Complete 100% free host toolkit (Rust+wgpu 3D/L-RGB/Gyro Lab, Bubble Tea sci-fi TUI, PV9S studio receiver, ADB/fastboot, recon, provisioning, rollback) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -353,6 +299,7 @@ in
     pureview-dng-receiver
     pureview-stream-rx
     pureview-tui
+    pureview-lab
     pureview-lri-inspect
     pureview-lri-unpack
     pureview-lri-3d

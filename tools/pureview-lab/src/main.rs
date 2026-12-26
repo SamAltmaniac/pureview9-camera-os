@@ -1,0 +1,900 @@
+mod dng;
+mod gpu;
+mod gyro;
+mod lri;
+mod stereo3d;
+
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "pureview-lab",
+    version,
+    about = "100% Free Native Rust + wgpu (Vulkan Compute) 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Inspect Nokia 9 PureView Light .lri (LELR) 5-camera raw container structure
+    Inspect {
+        /// Path to .lri file
+        lri_file: PathBuf,
+        /// Emit JSON report
+        #[arg(long)]
+        json: bool,
+        /// Optional directory to extract .pb header blobs
+        #[arg(long)]
+        dump_headers: Option<PathBuf>,
+    },
+
+    /// Unpack a 5-camera .lri into 5x 16-bit Adobe DNGs, previews, contact sheet, and calibration.json
+    Unpack {
+        /// Path to .lri file
+        lri_file: PathBuf,
+        /// Output directory (default: <lri_stem>_unpacked next to the .lri)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Skip writing 16-bit .dng files
+        #[arg(long)]
+        no_dng: bool,
+        /// Skip preview PNGs & contact_sheet.png
+        #[arg(long)]
+        no_preview: bool,
+        /// Also save compressed uint16 raw_stack.npz
+        #[arg(long)]
+        save_npz: bool,
+        /// Do not apply sensor hflip/vflip flags
+        #[arg(long)]
+        no_flip: bool,
+    },
+
+    /// 5-Camera Vulkan GPU / Rayon CPU 3D Scanner (Metric Depth, Binary PLY, Normals, 5-Sensor L-RGB Fusion)
+    #[command(name = "3d")]
+    Lab3d {
+        /// Path to a .lri file OR its _unpacked directory
+        input_path: PathBuf,
+        /// Output directory
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Compute backend: auto | gpu | wgpu | cuda | cpu
+        #[arg(long, default_value = "auto")]
+        device: String,
+        /// Stereo plane-sweep working width in px
+        #[arg(long, default_value_t = 800)]
+        stereo_width: usize,
+        /// Number of inverse-depth planes
+        #[arg(long, default_value_t = 64)]
+        planes: usize,
+        /// Near depth plane in mm
+        #[arg(long, default_value_t = 150.0)]
+        min_depth_mm: f64,
+        /// Far depth plane in mm
+        #[arg(long, default_value_t = 5000.0)]
+        max_depth_mm: f64,
+        /// ZNCC patch window size (odd int)
+        #[arg(long, default_value_t = 7)]
+        window: usize,
+        /// Min confidence [0..1] for 3D point cloud export
+        #[arg(long, default_value_t = 0.08)]
+        conf_thresh: f32,
+        /// Coordinate units for pointcloud.ply (mm | m)
+        #[arg(long, default_value = "mm")]
+        units: String,
+    },
+
+    /// Auto-Stabilizer (Built-in 100% Free Vulkan/CPU 200Hz .gcsv Gyro + Factory Lens Profile + Gyroflow/vidstab)
+    Stabilize {
+        /// Input .mkv/.mp4 clip(s) to stabilize
+        clips: Vec<PathBuf>,
+        /// Output file path (single clip) or directory
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Stabilization engine: auto | gyro | gyroflow | vidstab
+        #[arg(long, default_value = "auto")]
+        engine: String,
+        /// Explicit .gcsv IMU sidecar (defaults to <clip>.gcsv)
+        #[arg(long)]
+        gcsv: Option<PathBuf>,
+        /// Optional calibration.json from pureview-lri-unpack
+        #[arg(long)]
+        calibration: Option<PathBuf>,
+        /// Warp backend for built-in gyro engine: auto | gpu | wgpu | cpu
+        #[arg(long, default_value = "auto")]
+        device: String,
+        /// Gyro SLERP smoothness [0.05..0.99]
+        #[arg(long, default_value_t = 0.5)]
+        smoothness: f64,
+        /// FFmpeg vidstab smoothing window in frames
+        #[arg(long, default_value_t = 18)]
+        vidstab_smoothing: u32,
+        /// Border safety zoom factor for built-in gyro engine
+        #[arg(long, default_value_t = 1.12)]
+        zoom: f64,
+        /// Gyroflow max dynamic zoom percent
+        #[arg(long, default_value_t = 125.0)]
+        zoom_limit: f64,
+        /// Enable gravity horizon lock
+        #[arg(long)]
+        horizon_lock: bool,
+        /// Write factory Nokia 9 Gyroflow lens profile JSON and exit
+        #[arg(long)]
+        export_lens_profile: Option<PathBuf>,
+        /// Resolution for --export-lens-profile
+        #[arg(long, default_value = "3840x2160")]
+        profile_res: String,
+        /// FPS for --export-lens-profile
+        #[arg(long, default_value_t = 30.0)]
+        profile_fps: f64,
+        /// Disable NVIDIA NVDEC hardware decode
+        #[arg(long)]
+        no_hwdec: bool,
+        /// Print commands without executing
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Real-Time Vulkan GPU / CPU Live Gyro Stabilizer for PV9S Streams
+    #[command(name = "live-stab")]
+    LiveStab {
+        /// PV9S host (default: 127.0.0.1 via adb forward)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// PV9S port
+        #[arg(long, default_value_t = 9095)]
+        port: u16,
+        /// Run adb forward tcp:PORT tcp:PORT before connecting
+        #[arg(long)]
+        adb: bool,
+        /// Incoming PV9S codec (hevc | h264)
+        #[arg(long, default_value = "hevc")]
+        codec: String,
+        /// Working/output width
+        #[arg(long, default_value_t = 1920)]
+        width: usize,
+        /// Working/output height
+        #[arg(long, default_value_t = 1080)]
+        height: usize,
+        /// Output FPS
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+        /// Warp backend: auto | gpu | wgpu | cpu
+        #[arg(long, default_value = "auto")]
+        device: String,
+        /// Lookahead buffer frames (~66ms @ 30fps)
+        #[arg(long, default_value_t = 2)]
+        buffer_frames: usize,
+        /// SLERP gyro smoothing [0.05..0.99]
+        #[arg(long, default_value_t = 0.88)]
+        smoothness: f64,
+        /// Border safety zoom factor
+        #[arg(long, default_value_t = 1.12)]
+        zoom: f64,
+        /// Enable gravity-based live horizon leveling
+        #[arg(long)]
+        horizon_lock: bool,
+        /// Optional calibration.json for exact unit intrinsics
+        #[arg(long)]
+        calibration: Option<PathBuf>,
+        /// Output to v4l2loopback device (e.g. /dev/video10)
+        #[arg(long)]
+        v4l2: Option<String>,
+        /// Open low-latency mpv preview window
+        #[arg(long)]
+        preview: bool,
+        /// Record stabilized output to .mkv
+        #[arg(long)]
+        record: Option<PathBuf>,
+        /// Disable NVIDIA NVDEC decode
+        #[arg(long)]
+        no_hwdec: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Inspect {
+            lri_file,
+            json,
+            dump_headers,
+        } => {
+            if !lri_file.is_file() {
+                bail!("[ERROR] File not found: {}", lri_file.display());
+            }
+            lri::run_inspect(&lri_file, json, dump_headers.as_deref())?;
+        }
+
+        Commands::Unpack {
+            lri_file,
+            out,
+            no_dng,
+            no_preview,
+            save_npz,
+            no_flip,
+        } => {
+            if !lri_file.is_file() {
+                bail!("[ERROR] File not found: {}", lri_file.display());
+            }
+            let out_dir = out.unwrap_or_else(|| {
+                let stem = lri_file.file_stem().unwrap_or_default().to_string_lossy();
+                lri_file.with_file_name(format!("{stem}_unpacked"))
+            });
+            dng::unpack_lri(&lri_file, &out_dir, !no_dng, !no_preview, save_npz, !no_flip)?;
+        }
+
+        Commands::Lab3d {
+            input_path,
+            out,
+            device,
+            stereo_width,
+            planes,
+            min_depth_mm,
+            max_depth_mm,
+            window,
+            conf_thresh,
+            units,
+        } => {
+            if !input_path.exists() {
+                bail!("[ERROR] Input not found: {}", input_path.display());
+            }
+            let cfg = stereo3d::Lri3dConfig {
+                device,
+                stereo_width,
+                planes,
+                min_depth_mm,
+                max_depth_mm,
+                window,
+                conf_thresh,
+                ply_units: units,
+            };
+            stereo3d::run_lri_3d_pipeline(&input_path, out.as_deref(), &cfg)?;
+        }
+
+        Commands::Stabilize {
+            clips,
+            out,
+            engine,
+            gcsv,
+            calibration,
+            device,
+            smoothness,
+            vidstab_smoothing,
+            zoom,
+            zoom_limit,
+            horizon_lock,
+            export_lens_profile,
+            profile_res,
+            profile_fps,
+            no_hwdec,
+            dry_run,
+        } => {
+            if let Some(prof_out) = &export_lens_profile {
+                let (rw_s, rh_s) = profile_res
+                    .to_ascii_lowercase()
+                    .split_once('x')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .unwrap_or_else(|| ("3840".into(), "2160".into()));
+                let rw: usize = rw_s.parse().unwrap_or(3840);
+                let rh: usize = rh_s.parse().unwrap_or(2160);
+                let prof = gyro::build_nokia9_gyroflow_lens_profile(
+                    rw,
+                    rh,
+                    profile_fps,
+                    calibration.as_deref(),
+                    gyro::DEFAULT_READOUT_MS,
+                );
+                if let Some(parent) = prof_out.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                fs::write(prof_out, serde_json::to_string_pretty(&prof)?)?;
+                println!(
+                    "[+] Wrote factory Nokia 9 Gyroflow lens profile ({}x{}@{:.0}) -> {}",
+                    rw,
+                    rh,
+                    profile_fps,
+                    prof_out.display()
+                );
+                if clips.is_empty() {
+                    return Ok(());
+                }
+            }
+
+            if clips.is_empty() {
+                bail!("Provide at least one clip path, or --export-lens-profile <file.json>.");
+            }
+
+            let filtered: Vec<PathBuf> = clips
+                .iter()
+                .filter(|c| {
+                    !c.file_stem()
+                        .map(|s| s.to_string_lossy().ends_with("_stab"))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if filtered.len() < clips.len() {
+                println!(
+                    "[i] Skipped {} already-stabilized (*_stab) file(s).",
+                    clips.len() - filtered.len()
+                );
+            }
+
+            let opts = gyro::StabilizeClipOpts {
+                engine: &engine,
+                gcsv_path: if filtered.len() == 1 { gcsv.as_deref() } else { None },
+                calibration_json: calibration.as_deref(),
+                device: &device,
+                smoothness,
+                vidstab_smoothing,
+                zoom,
+                zoom_limit,
+                horizon_lock,
+                no_hwdec,
+                dry_run,
+            };
+
+            for clip in &filtered {
+                let target = if let Some(o) = &out {
+                    if filtered.len() == 1 && o.extension().is_some() {
+                        Some(o.clone())
+                    } else {
+                        fs::create_dir_all(o)?;
+                        let stem = clip.file_stem().unwrap_or_default().to_string_lossy();
+                        Some(o.join(format!("{stem}_stab.mkv")))
+                    }
+                } else {
+                    None
+                };
+                gyro::stabilize_clip(clip, target.as_deref(), &opts)?;
+            }
+        }
+
+        Commands::LiveStab {
+            host,
+            port,
+            adb,
+            codec,
+            width,
+            height,
+            fps,
+            device,
+            buffer_frames,
+            smoothness,
+            zoom,
+            horizon_lock,
+            calibration,
+            v4l2,
+            preview,
+            record,
+            no_hwdec,
+        } => {
+            let opts = gyro::LiveStabOpts {
+                host,
+                port,
+                adb,
+                codec,
+                width,
+                height,
+                fps,
+                device,
+                buffer_frames,
+                smoothness,
+                zoom,
+                horizon_lock,
+                calibration,
+                v4l2,
+                preview,
+                record,
+                no_hwdec,
+            };
+            gyro::run_live_stabilizer(&opts)?;
+        }
+    }
+    Ok(())
+}
+
+// ── Comprehensive Parity & Physics Test Suite ────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn pb_varint(mut v: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    fn pb_field_varint(fnum: u32, v: u64) -> Vec<u8> {
+        let mut out = pb_varint(((fnum as u64) << 3) | 0);
+        out.extend(pb_varint(v));
+        out
+    }
+
+    fn pb_field_f32(fnum: u32, v: f32) -> Vec<u8> {
+        let mut out = pb_varint(((fnum as u64) << 3) | 5);
+        out.extend_from_slice(&v.to_le_bytes());
+        out
+    }
+
+    fn pb_field_bytes(fnum: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = pb_varint(((fnum as u64) << 3) | 2);
+        out.extend(pb_varint(data.len() as u64));
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn pb_point2i(x: i32, y: i32) -> Vec<u8> {
+        let mut b = pb_field_varint(1, x as u32 as u64);
+        b.extend(pb_field_varint(2, y as u32 as u64));
+        b
+    }
+
+    fn pb_mat3x3(m: [[f64; 3]; 3]) -> Vec<u8> {
+        let mut b = Vec::new();
+        let mut idx = 1u32;
+        for row in m {
+            for v in row {
+                b.extend(pb_field_f32(idx, v as f32));
+                idx += 1;
+            }
+        }
+        b
+    }
+
+    fn pb_point3f(v: [f64; 3]) -> Vec<u8> {
+        let mut b = pb_field_f32(1, v[0] as f32);
+        b.extend(pb_field_f32(2, v[1] as f32));
+        b.extend(pb_field_f32(3, v[2] as f32));
+        b
+    }
+
+    fn pack_raw10_le(pixels: &[u16]) -> Vec<u8> {
+        let mut out = Vec::with_capacity((pixels.len() / 4) * 5);
+        for c in pixels.chunks_exact(4) {
+            let (p0, p1, p2, p3) = (c[0] & 0x3FF, c[1] & 0x3FF, c[2] & 0x3FF, c[3] & 0x3FF);
+            out.push((p0 & 0xFF) as u8);
+            out.push((((p0 >> 8) & 0x03) | ((p1 & 0x3F) << 2)) as u8);
+            out.push((((p1 >> 6) & 0x0F) | ((p2 & 0x0F) << 4)) as u8);
+            out.push((((p2 >> 4) & 0x3F) | ((p3 & 0x03) << 6)) as u8);
+            out.push(((p3 >> 2) & 0xFF) as u8);
+        }
+        out
+    }
+
+    fn make_lelr_block(raw_payload: &[u8], proto_hdr: &[u8], msg_type: u8) -> Vec<u8> {
+        let hdr_off = lri::LELR_HEADER_SIZE as u64 + raw_payload.len() as u64;
+        let combined = hdr_off + proto_hdr.len() as u64;
+        let mut out = Vec::with_capacity(combined as usize);
+        out.extend_from_slice(lri::LELR_MAGIC);
+        out.extend_from_slice(&combined.to_le_bytes());
+        out.extend_from_slice(&hdr_off.to_le_bytes());
+        out.extend_from_slice(&(proto_hdr.len() as u32).to_le_bytes());
+        out.push(msg_type);
+        out.extend_from_slice(&[0u8; 7]);
+        out.extend_from_slice(raw_payload);
+        out.extend_from_slice(proto_hdr);
+        out
+    }
+
+    #[test]
+    fn test_wgsl_shaders_validate_with_naga() {
+        for (name, src) in [
+            ("plane_sweep.wgsl", gpu::PLANE_SWEEP_WGSL),
+            ("homography_warp.wgsl", gpu::HOMOGRAPHY_WARP_WGSL),
+        ] {
+            let module = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("WGSL parse failed for {name}: {}", e.emit_to_string(src)));
+            let mut validator = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            );
+            validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("WGSL validation failed for {name}: {e}"));
+        }
+    }
+
+    #[test]
+    fn test_synthetic_lri_inspect_unpack_dng_and_npz_roundtrip() {
+        let td = std::env::temp_dir().join(format!("pv9_rust_test_lri_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td);
+        fs::create_dir_all(&td).unwrap();
+
+        let (w, h) = (32usize, 24usize);
+        let mut raw_a1 = vec![0u16; w * h];
+        let mut raw_a2 = vec![0u16; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                raw_a1[y * w + x] = 64 + ((x * 23 + y * 17) % 900) as u16;
+                raw_a2[y * w + x] = 64 + ((x * 13 + y * 29) % 850) as u16;
+            }
+        }
+        let packed_a1 = pack_raw10_le(&raw_a1);
+        let packed_a2 = pack_raw10_le(&raw_a2);
+        let mut raw_blob = packed_a1.clone();
+        let a2_off = lri::LELR_HEADER_SIZE + raw_blob.len();
+        raw_blob.extend_from_slice(&packed_a2);
+
+        let build_mod = |cid: u64, off: u64| {
+            let mut surf = pb_field_bytes(1, &pb_point2i(0, 0));
+            surf.extend(pb_field_bytes(2, &pb_point2i(w as i32, h as i32)));
+            surf.extend(pb_field_varint(3, 7)); // RAW_PACKED_10BPP
+            surf.extend(pb_field_varint(4, ((w / 4) * 5) as u64));
+            surf.extend(pb_field_varint(5, off));
+            let mut m = pb_field_varint(2, cid);
+            m.extend(pb_field_varint(5, 1456));
+            m.extend(pb_field_f32(7, 2.0));
+            m.extend(pb_field_varint(8, 20_000_000));
+            m.extend(pb_field_bytes(9, &surf));
+            m
+        };
+
+        let mut hw = pb_field_bytes(5, b"Nokia");
+        let mut c0 = pb_field_varint(1, 0);
+        c0.extend(pb_field_varint(2, 4)); // IMX386 RGB
+        let mut c1 = pb_field_varint(1, 1);
+        c1.extend(pb_field_varint(2, 5)); // IMX386 MONO
+        hw.extend(pb_field_bytes(1, &c0));
+        hw.extend(pb_field_bytes(1, &c1));
+
+        let mut lh = pb_field_varint(5, 0); // ref = A1
+        lh.extend(pb_field_bytes(8, b"Nokia 9"));
+        lh.extend(pb_field_bytes(12, &build_mod(0, lri::LELR_HEADER_SIZE as u64)));
+        lh.extend(pb_field_bytes(12, &build_mod(1, a2_off as u64)));
+        lh.extend(pb_field_bytes(18, &hw));
+
+        // Calibration block with K + extrinsics in bundle[1]
+        let k = [[3277.0, 0.0, 16.0], [0.0, 3277.0, 12.0], [0.0, 0.0, 1.0]];
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let build_cal = |cid: u64, tx: f64| {
+            let intr = pb_field_bytes(1, &pb_mat3x3(k));
+            let mut b0 = pb_field_f32(1, 1000.0);
+            b0.extend(pb_field_bytes(2, &intr));
+
+            let mut can = pb_field_bytes(1, &pb_mat3x3(eye));
+            can.extend(pb_field_bytes(2, &pb_point3f([tx, 0.0, 0.0])));
+            let extr = pb_field_bytes(1, &can);
+            let b1 = pb_field_bytes(3, &extr);
+
+            let mut geo = pb_field_bytes(2, &b0);
+            geo.extend(pb_field_bytes(2, &b1));
+
+            let mut cc = pb_field_varint(1, 2); // D65
+            cc.extend(pb_field_bytes(2, &pb_mat3x3(eye)));
+            cc.extend(pb_field_bytes(3, &pb_mat3x3(eye)));
+            cc.extend(pb_field_f32(4, 0.55));
+            cc.extend(pb_field_f32(5, 0.65));
+
+            let mut fc = pb_field_varint(1, cid);
+            fc.extend(pb_field_bytes(2, &cc));
+            fc.extend(pb_field_bytes(3, &geo));
+            fc
+        };
+        lh.extend(pb_field_bytes(13, &build_cal(0, 0.0)));
+        lh.extend(pb_field_bytes(13, &build_cal(1, -12.9)));
+
+        let lri_path = td.join("synth.lri");
+        fs::write(&lri_path, make_lelr_block(&raw_blob, &lh, 0)).unwrap();
+
+        // 1. Inspect
+        let rep = lri::inspect_lri(&lri_path, None).unwrap();
+        assert_eq!(rep.block_count, 1);
+        assert_eq!(rep.blocks[0].message_name.as_deref(), Some("LightHeader"));
+
+        // 2. Unpack (DNG + preview + contact sheet + NPZ + calibration.json)
+        let out_dir = td.join("unpacked");
+        let doc = dng::unpack_lri(&lri_path, &out_dir, true, true, true, true).unwrap();
+        assert_eq!(doc.frames.len(), 2);
+        assert!(out_dir.join("A1_rgb_f00.dng").is_file());
+        assert!(out_dir.join("A2_mono_f00.dng").is_file());
+        assert!(out_dir.join("contact_sheet.png").is_file());
+        assert!(out_dir.join("calibration.json").is_file());
+
+        // Verify bit-exact RAW10 round-trip via NPZ
+        let npz = dng::read_npz_u16(&out_dir.join("raw_stack.npz")).unwrap();
+        assert_eq!(npz["A1_rgb_f00"].2, raw_a1);
+        assert_eq!(npz["A2_mono_f00"].2, raw_a2);
+
+        // Verify TIFF/DNG little-endian header ("II", 42)
+        let dng_bytes = fs::read(out_dir.join("A1_rgb_f00.dng")).unwrap();
+        assert_eq!(&dng_bytes[0..2], b"II");
+        assert_eq!(u16::from_le_bytes([dng_bytes[2], dng_bytes[3]]), 42);
+
+        let _ = fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn test_synthetic_5cam_3d_stereo_metric_depth_recovery() {
+        let td = std::env::temp_dir().join(format!("pv9_rust_test_3d_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td);
+        let unpacked = td.join("synth_unpacked");
+        fs::create_dir_all(&unpacked).unwrap();
+
+        // Real Nokia 9 hexagonal camera centers (mm) scaled to 320x240 synthetic scene
+        let (w, h) = (320usize, 240usize);
+        let (fx, fy, cx, cy) = (260.0, 260.0, 160.0, 120.0);
+        let k_full = [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]];
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+        // True fronto-parallel textured slab at Z = 320.0 mm
+        let z_true = 320.0f64;
+        let tex = |x_mm: f64, y_mm: f64| -> f64 {
+            let v = 0.5
+                + 0.22 * (x_mm * 0.23).sin() * (y_mm * 0.19).cos()
+                + 0.18 * ((x_mm + y_mm) * 0.37).sin()
+                + 0.10 * ((x_mm * 0.61 - y_mm * 0.43).cos());
+            v.clamp(0.05, 0.95)
+        };
+
+        let cams = [
+            ("A1", false, [0.0, 0.0, 0.0]),
+            ("A2", true, [-12.9, 0.0, 0.0]),
+            ("A3", true, [12.9, 0.0, 0.0]),
+            ("A4", true, [0.0, 22.33, 0.0]),
+            ("A5", false, [-12.9, 11.16, 0.0]),
+        ];
+
+        let mut npz_map = std::collections::BTreeMap::new();
+        let mut frames = Vec::new();
+        let mut calibrations = std::collections::BTreeMap::new();
+
+        for (idx, &(cid, is_mono, t_vec)) in cams.iter().enumerate() {
+            let mut pix = vec![0u16; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    // Pixel (x, y) in camera with extrinsics X_cam = X_world + t -> X_world = X_cam - t
+                    let xw = (x as f64 - cx) * z_true / fx - t_vec[0];
+                    let yw = (y as f64 - cy) * z_true / fy - t_vec[1];
+                    let val = tex(xw, yw);
+                    pix[y * w + x] = (64.0 + val * 900.0).round() as u16;
+                }
+            }
+            let role = if is_mono { "mono" } else { "rgb" };
+            let stem = format!("{cid}_{role}_f00");
+            npz_map.insert(stem.clone(), (h, w, pix));
+            frames.push(dng::ManifestFrame {
+                index: idx,
+                stem,
+                camera_id: cid.into(),
+                sensor_type: if is_mono { "SENSOR_IMX386_MONO".into() } else { "SENSOR_IMX386".into() },
+                is_mono,
+                frame_index: 0,
+                width: w,
+                height: h,
+                format: "RAW_PACKED_10BPP".into(),
+                exposure_ns: 20_000_000,
+                analog_gain: 1.5,
+                digital_gain: 1.0,
+                lens_position: 2000,
+                sensor_temp_c: Some(30),
+                hflip: false,
+                vflip: false,
+                bayer_pattern: if is_mono { "MONO".into() } else { "RGGB".into() },
+                disparity_focus_mm: Some(z_true),
+                contrast_focus_mm: None,
+                stats: dng::FrameStats {
+                    min: 64,
+                    max: 964,
+                    mean: 500.0,
+                    p99: 940.0,
+                    black_level: 64,
+                    white_level: 1023,
+                    bayer: if is_mono { "MONO".into() } else { "RGGB".into() },
+                },
+                dng_file: None,
+                preview_file: None,
+            });
+            calibrations.insert(
+                cid.to_string(),
+                lri::CameraCalibration {
+                    camera_id: cid.into(),
+                    color: vec![lri::ColorCal {
+                        illuminant: "D65".into(),
+                        forward_matrix: Some(eye),
+                        color_matrix: Some(eye),
+                        rg_ratio: Some(1.0),
+                        bg_ratio: Some(1.0),
+                    }],
+                    geometry: Some(lri::GeometryCal {
+                        focus_bundles: vec![lri::FocusBundle {
+                            focus_distance_mm: Some(1000.0),
+                            focus_hall_code: Some(2000.0),
+                            k: Some(k_full),
+                            rms_error: Some(0.1),
+                            r: Some(eye),
+                            t: Some(t_vec),
+                            stereo_error: Some(0.1),
+                            reprojection_error: Some(0.1),
+                        }],
+                        ..Default::default()
+                    }),
+                    has_vignetting_map: None,
+                    vignetting_bytes: None,
+                },
+            );
+        }
+
+        dng::write_npz_u16(&unpacked.join("raw_stack.npz"), &npz_map).unwrap();
+        let cal_doc = dng::CalibrationDoc {
+            source_lri: String::new(),
+            device_model: "Nokia 9 PureView".into(),
+            manufacturer: "Nokia".into(),
+            device_fw: "test".into(),
+            asic_fw: "test".into(),
+            focal_length_mm: Some(28),
+            reference_camera: "A1".into(),
+            tof_range_mm: Some(z_true),
+            hw_sensors: Default::default(),
+            frames,
+            calibrations,
+            contact_sheet: None,
+        };
+        fs::write(
+            unpacked.join("calibration.json"),
+            serde_json::to_string_pretty(&cal_doc).unwrap(),
+        )
+        .unwrap();
+
+        let out_3d = td.join("out_3d");
+        let cfg = stereo3d::Lri3dConfig {
+            device: "auto".into(),
+            stereo_width: 160,
+            planes: 48,
+            min_depth_mm: 150.0,
+            max_depth_mm: 1500.0,
+            window: 7,
+            conf_thresh: 0.05,
+            ply_units: "mm".into(),
+        };
+        let station = stereo3d::run_lri_3d_pipeline(&unpacked, Some(&out_3d), &cfg).unwrap();
+        let err_mm = (station.median_confident_depth_mm - z_true).abs();
+        assert!(
+            err_mm < 15.0,
+            "Expected recovered metric depth near {z_true}mm, got {}mm (err={err_mm}mm)",
+            station.median_confident_depth_mm
+        );
+        assert!(station.pointcloud_points > 500);
+        for fname in [
+            "pointcloud.ply",
+            "depth_mm.npy",
+            "depth_16bit_mm.png",
+            "depth_vis.png",
+            "normals.png",
+            "confidence.png",
+            "fused_lrgb.png",
+            "fused_mono3.png",
+            "fusion_compare.png",
+            "scan_station.json",
+        ] {
+            assert!(out_3d.join(fname).is_file(), "Missing output {fname}");
+        }
+
+        let _ = fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn test_gyroflow_lens_profile_and_200hz_shake_cancellation() {
+        // 1. Lens profile 4K and 1080p scaling
+        let p4k = gyro::build_nokia9_gyroflow_lens_profile(3840, 2160, 30.0, None, 14.5);
+        let fx_4k = p4k["fisheye_params"]["camera_matrix"][0][0].as_f64().unwrap();
+        assert!((fx_4k - 3121.021).abs() < 0.05, "Unexpected 4K fx={fx_4k}");
+
+        let p1080 = gyro::build_nokia9_gyroflow_lens_profile(1920, 1080, 60.0, None, 14.5);
+        let fx_1080 = p1080["fisheye_params"]["camera_matrix"][0][0].as_f64().unwrap();
+        assert!((fx_1080 - fx_4k * 0.5).abs() < 0.05);
+
+        // 2. Synthetic 200 Hz sinusoidal camera shake cancellation physics test
+        let (w, h) = (160usize, 120usize);
+        let mut base = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((x as f64 * 0.15).sin() * (y as f64 * 0.15).cos() * 120.0 + 128.0) as u8;
+                let i = (y * w + x) * 3;
+                base[i] = v;
+                base[i + 1] = v;
+                base[i + 2] = v;
+            }
+        }
+
+        let mut stab = gyro::LiveGyroStabilizer::new(w, h, 0.90, 1.0, false, None);
+        let mut warper = gyro::FrameWarper::new(w, h, "cpu");
+        let freq_hz = 4.0f64;
+        let amp_rad = 0.06f64;
+
+        let mut shaky_mae = 0.0f64;
+        let mut stab_mae = 0.0f64;
+        let mut n_eval = 0usize;
+        let mut shaky = vec![0u8; w * h * 3];
+        let mut fixed = vec![0u8; w * h * 3];
+
+        for k in 0..300 {
+            let t = k as f64 / 200.0;
+            let ts_ns = (t * 1e9) as i64;
+            let theta = amp_rad * (2.0 * std::f64::consts::PI * freq_hz * t).sin();
+            let omega_y = amp_rad * 2.0 * std::f64::consts::PI * freq_hz * (2.0 * std::f64::consts::PI * freq_hz * t).cos();
+            // Camera yaw around cam_y corresponds to sensor gx = -omega_y
+            stab.ingest_sample(ts_ns, -omega_y, 0.0, 0.0, 0.0, 9.81, 0.0);
+
+            if k >= 100 && k % 10 == 0 {
+                let q_cam = gyro::quat_from_rotvec([0.0, theta, 0.0]);
+                let h_shaky = stereo3d::mat3_mul(
+                    stereo3d::mat3_mul(stab.k, gyro::quat_to_rotmat(gyro::quat_conj(q_cam))),
+                    stereo3d::mat3_inv(stab.k),
+                );
+                warper.warp_rgb24(&base, h_shaky, &mut shaky).unwrap();
+
+                let h_corr = stab.correction_homography_for_frame(Some(ts_ns));
+                warper.warp_rgb24(&shaky, h_corr, &mut fixed).unwrap();
+
+                // Measure inner ROI MAE
+                let (mut e_s, mut e_f, mut cnt) = (0.0, 0.0, 0.0);
+                for y in 20..(h - 20) {
+                    for x in 20..(w - 20) {
+                        let i = (y * w + x) * 3;
+                        e_s += (shaky[i] as f64 - base[i] as f64).abs();
+                        e_f += (fixed[i] as f64 - base[i] as f64).abs();
+                        cnt += 1.0;
+                    }
+                }
+                shaky_mae += e_s / cnt;
+                stab_mae += e_f / cnt;
+                n_eval += 1;
+            }
+        }
+        shaky_mae /= n_eval as f64;
+        stab_mae /= n_eval as f64;
+        assert!(
+            stab_mae < shaky_mae * 0.30,
+            "Gyro stabilization should cut shake MAE by >70% (shaky={shaky_mae:.2}, stab={stab_mae:.2})"
+        );
+    }
+
+    #[test]
+    fn test_pv9s_packet_and_gcsv_parser() {
+        // PV9S 22-byte header round-trip
+        let payload = b"1000000000,0.01,-0.02,0.03,0.1,9.8,0.2\n";
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(gyro::PV9S_MAGIC);
+        pkt.push(1); // version
+        pkt.push(gyro::TYPE_GYRO_BATCH);
+        pkt.extend_from_slice(&0u16.to_be_bytes());
+        pkt.extend_from_slice(&0u16.to_be_bytes());
+        pkt.extend_from_slice(&123456789i64.to_be_bytes());
+        pkt.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        pkt.extend_from_slice(payload);
+
+        let mut cur = Cursor::new(pkt);
+        let (ptype, flags, ts, body) = gyro::read_pv9s_packet(&mut cur).unwrap();
+        assert_eq!(ptype, gyro::TYPE_GYRO_BATCH);
+        assert_eq!(flags, 0);
+        assert_eq!(ts, 123456789);
+        assert_eq!(body, payload);
+
+        // GCSV header + rows
+        let gcsv = "GYROFLOW IMU LOG\nversion,1.3\ntscale,0.000000001\ngscale,1.0\nascale,1.0\nt,gx,gy,gz,ax,ay,az\n1000000000,0.1,0.2,0.3,0,9.8,0\n1005000000,0.1,0.2,0.3,0,9.8,0\n";
+        let samples = gyro::parse_gcsv_str(gcsv);
+        assert_eq!(samples.len(), 2);
+        assert!((samples[1].t_sec - samples[0].t_sec - 0.005).abs() < 1e-9);
+    }
+}

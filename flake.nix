@@ -74,6 +74,10 @@
             type = "app";
             program = "${pkgs.pureview-tui}/bin/pureview-tui";
           };
+          pureview-lab = {
+            type = "app";
+            program = "${pkgs.pureview-lab}/bin/pureview-lab";
+          };
           pureview-lri-inspect = {
             type = "app";
             program = "${pkgs.pureview-lri-inspect}/bin/pureview-lri-inspect";
@@ -224,12 +228,10 @@
             ];
 
             shellHook = ''
-              echo "PureView 9 Camera OS — NixOS Host & RTX Studio Shell"
-              echo "  Tools: pureview-tui | pureview-stabilize | pureview-live-stab | pureview-lri-3d | pureview-lri-unpack | pureview-stream-rx"
+              echo "PureView 9 Camera OS — NixOS Host & RTX Vulkan Studio Shell (100% Free Rust+wgpu)"
+              echo "  Tools: pureview-tui | pureview-lab (Vulkan GPU/Rayon) | pureview-lri-3d | pureview-lri-unpack | pureview-stabilize | pureview-live-stab"
               echo "  Utils: adb | fastboot | mpv (NVDEC) | ffmpeg | jadx | apktool | exiftool | lsusb"
-              echo "  RTX CUDA 3D/Video Lab: nix develop .#gpu-lab"
-              echo "  Gyroflow GPU CLI:      nix run .#pureview-stabilize-gyroflow -- <clip.mkv>"
-              echo "  Build Android APK:     nix develop .#android-build"
+              echo "  Build Android APK: nix develop .#android-build"
             '';
           };
 

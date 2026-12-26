@@ -135,19 +135,18 @@ nix run .#pureview-restore
 nix run .#pureview-tui -- --preset cinema-4k-gyro \
   --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
 
-# Post-Shoot Auto-Stabilizer (RTX GPU Gyroflow + factory Nokia 9 lens profile; or free FFmpeg vidstab via .#pureview-stabilize):
-nix run .#pureview-stabilize-gyroflow -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+# Post-Shoot Auto-Stabilizer (100% Free Rust + wgpu RTX Vulkan 200 Hz .gcsv Warp + NVENC + Factory Nokia 9 Lens Profile):
+nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --horizon-lock
 
-# Real-Time RTX 2000 Live Gyro Stabilizer (live PV9S -> stabilized /dev/video10 webcam or mpv):
-nix develop .#gpu-lab -c pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock --preview
+# Real-Time RTX 2000 Vulkan Live Gyro Stabilizer (live PV9S -> stabilized /dev/video10 webcam or mpv):
+nix run .#pureview-live-stab -- --adb --v4l2 /dev/video10 --horizon-lock --preview
 
-# Inspect & unpack a captured 5-camera Light .lri into 5× 16-bit DNGs, contact sheet & calibration.json:
+# Inspect & unpack a captured 5-camera Light .lri into 5× 16-bit DNGs, contact sheet & calibration.json (Native Rust+Rayon):
 nix run .#pureview-lri-inspect -- ./StudioCaptures/raw/PV9_5CAM_*.lri
 nix run .#pureview-lri-unpack -- ./StudioCaptures/raw/PV9_5CAM_*.lri --save-npz
 
-# 5-Camera Metric Depth, Binary .PLY 3D Point Cloud & L-RGB Fusion (CPU fallback OR RTX CUDA GPU):
-nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri
-nix develop .#gpu-lab -c pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
+# 5-Camera Metric Depth, Binary .PLY 3D Point Cloud & L-RGB Fusion (100% Free Rust + wgpu RTX Vulkan GPU / Rayon CPU):
+nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
 
 # Headless CLI — Wired USB-C 1080p60 Live Webcam with In-Camera EIS (/dev/video10):
 nix run .#pureview-stream-rx -- --preset webcam-1080p60-eis --v4l2 /dev/video10
