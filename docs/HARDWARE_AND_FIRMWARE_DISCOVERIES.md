@@ -121,3 +121,27 @@ All of the following sensors are verified live on `AOP_sprout` with **`perm: n/a
 | **`AH1902`** *(DTS only)* | Diodes Inc. | *(Not exposed in `SensorManager`)* | Binary flip-cover Hall switch; superseded cleanly by `bosch_bmm150` uncalibrated 3D magnetic field sensing |
 | **`ST VL53L0`** *(ASIC I2C `0x29`)* | STMicroelectronics | *(Not exposed in `SensorManager`)* | Active IR ToF rangefinder; logged directly inside `.lri` (`LightHeader.tof_range`) |
 | **Secondary Gyro (`0x68`)** *(ASIC I2C)* | Light ASIC bus | *(Not exposed in `SensorManager`)* | Dedicated ASIC-synced gyro logged inside `.lri` (`LightHeader.imu_data`) |
+
+---
+
+## 5. Failed Experiments & Dead Ends (Do Not Retread)
+
+This section logs approaches we tested or proved impossible so future work never wastes time revisiting them:
+
+| Area | Attempted / Tested Path | Why It Failed / Proven Boundary | Working Alternative |
+|---|---|---|---|
+| **Light ASIC Live Video** | Continuous live multi-sensor streaming (>1 camera) on stock `asic_fw_fl5.bin` | Explicitly blocked in Cortex-R4 firmware (`usecase_preview.cpp`: `"Number of preview cameras > 1 not supported"`). | Use `usecase_hires.cpp` synchronized bursts (`co.light.burst_count`/`burst_fps`) or Stage-2 patched SPI NOR firmware (`hal_axi2mipi` continuous TX). |
+| **Direct `lcc` / I2C (Locked)** | Invoking `/vendor/bin/lcc` or reading `/sys/class/i2c-adapter/i2c-5/5-0010/` & `/sys/asic/link/` via `adb shell` on locked Android 10 | SELinux enforcing returns `Permission denied` / `inaccessible` for unprivileged `shell` and user apps. | Locked Stage 1: Camera2 + background `.lri` interceptor. Direct `lcc`/I2C requires Stage-2 root. |
+| **Hidden Hardware Sensors** | Reading `ST VL53L0` ToF, ASIC gyro (`0x68`), or `AH1902` Hall switch via Android `SensorManager` | Not registered in Android `sensorservice` (`dumpsys sensorservice` confirmed absent). | Read ToF + ASIC gyro from `.lri` `LightHeader`; use `bosch_bmm150` `TYPE_MAGNETIC_FIELD_UNCALIBRATED` as a 3D Hall-effect sensor. |
+| **Camera2 4-Surface Session** | Opening `preview + 4K MediaCodec + 12MP JPEG + 12MP RAW16` simultaneously on Camera `0` | Qualcomm/Light HAL rejects 4 simultaneous full-res surfaces, leaving viewfinder black with 0 frames. | Progressive `createCaptureSession` fallback (`3 → 2 → headless encoder`) in `FastCamera2Engine.kt`. |
+| **`.lri` RAW10 Bit Packing** | Assuming standard MIPI CSI-2 RAW10 (4 MSB bytes + 5th LSB byte) | Light's `RAW_PACKED_10BPP` (code `7`) uses little-endian packed 4 pixels / 5 bytes (`b0 \| (b1&3)<<8`, etc.). | Vectorized little-endian 4 px / 5 byte unpacker in `tools/lri/unpack_lri.py`. |
+| **`.lri` 3D Extrinsics Lookup** | Reading `[R \| t]` from `geometry.focus_bundles[0]` | Nokia 9 stores `K` intrinsics in `focus_bundles[0..1]` and canonical `[R \| t]` extrinsics in `focus_bundles[2]`. | Scan all `focus_bundles` for the entry containing `R` and `t`. |
+| **PV9S Single Read Deadline** | Setting one fixed `15s` socket deadline across both idle wait and full packet read + swallowing timeout | Large 72+ MB `.lri` transfers straddling the 15s mark timed out mid-payload and desynced framing (`invalid PV9S magic`). | Separate 0-byte `errIdleTimeout` / `Pv9sIdleTimeout` from per-256KB-chunk `30s` deadline refresh. |
+| **Unconditional LRI Cleanup** | Deleting staged `.lri` in `TetherStreamServer.kt` `finally` block | Client disconnect mid-transfer deleted the staged `.lri` before host saved it. | Delete staged `.lri` only when `writeFilePacket` + `out.flush()` completes cleanly. |
+| **Hardcoded `localhost:8080`** | `adb forward tcp:8080 tcp:8080` | Collides with local LLM server running on `localhost:8080` (`Address already in use`). | Auto-pick free ephemeral local port on `Address already in use` in both Go TUI and Python receiver. |
+| **Root ADB Daemon (`sudo adb`)** | Running `sudo adb start-server` on NixOS | Generates root's RSA keys, causing `adb devices` to stay `unauthorized` in normal user shell. | Always run `adb` as normal user (with `hardware.pureview9` udev rules) and accept prompt on unlocked phone. |
+| **Strict `set -e` BT Shell Toggle** | `adb shell svc bluetooth enable` under `set -e` in `provision_appliance.sh` | Android 10 shell restrictions return non-zero, aborting provisioning mid-run. | Wrapped non-critical shell toggles in non-fatal `run_adb_opt` helper. |
+| **Python `curses` TUI** | Initial terminal dashboard in `tools/companion/pureview_tui.py` | Clunky rendering and poor XMonad resize behavior compared to modern Lip Gloss layouts. | Replaced with vendored Go Charmbracelet Bubble Tea + Lip Gloss (`tools/tui/`, `pureview-tui`). |
+| **Pillow Opening CFA/LinearRaw DNG** | Calling `PIL.Image.open()` on unpacked 16-bit DNG (`32803` CFA / `34892` LinearRaw) | Pillow rejects RAW DNG `PhotometricInterpretation` codes by design. | Use Darktable / RawTherapee / `rawpy` / direct TIFF IFD parsing (previews saved as `.png` alongside `.dng`). |
+| **PLA for Cinema Cage Rig** | Printing phone cage / heatsink mount in standard PLA | PLA softens around ~55 °C, right where the SD845 + Light ASIC + battery dump heat. | Print structural cage & thermal mounts in **PETG / PETG-CF / ASA** (`80–105 °C` heat deflection). |
+
