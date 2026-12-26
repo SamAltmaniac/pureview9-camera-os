@@ -180,11 +180,11 @@ Parametric CAD (`pureview9_cage.scad`), hardware BOM & print/assembly plan (`BUI
 
 ---
 
-## 6. Recommended Execution Order
+## 6. Current Execution Order (See [`CHECKPOINT_PRE_RUST_PORT.md`](CHECKPOINT_PRE_RUST_PORT.md))
 
-1. **Test Option 1 Right Now (10 mins):** Rebuild/install latest APK, press `L` in `pureview-tui`, snap a 5-camera shot, and run `pureview-lri-inspect` on the captured `.lri`.
-2. **Test USB-C Dock + NVMe + PD Passthrough on the Phone (15 mins):** Plug in a USB-C PD hub + USB SSD + power bank to confirm simultaneous OTG SuperSpeed + charging + exFAT/FAT32 behavior on Android 10.
-3. **Build Phase A (`.lri` Unpacker + RTX 2000 CUDA Lab):** Unpack the real `.lri` into 5 calibrated DNGs and prototype GPU L-RGB fusion & 2D light-field depth.
-4. **Build Phase C (On-Device Untethered NVMe Recorder):** Add SAF/NVMe direct `.mkv` + `.gcsv` + `.lri` recording and `pureview-ingest` batch processor on NixOS.
-5. **Build Phase D (Parametric OpenSCAD 3D-Printed Rig):** Measure your chosen NVMe dock, power bank, and heatsink, then generate printable `.stl` files in `hardware/rig-openscad/`.
-6. **Optional Phase B (Stage-2 Root + Multi-Sensor "Video `.lri`"):** Back up `/persist`, unlock via UU4, and unlock tiled multi-sensor / native monochrome 4K video via the Light ASIC / CamX CHI layer.
+1. **Completed & Verified on Hardware:** 5-camera `.lri` live capture (`pureview-tui` → `L`), `pureview-lri-unpack`, `pureview-lri-3d` (guided depth `240.8 mm` vs `270 mm` AF + black-level-exact L-RGB fusion), `RigSensorHub` 9-sensor `.pose.json`, 3-tier video stabilization, and 7 unified recording presets.
+2. **Active Next (Branch `feat/rust-wgpu-lab`):** Port `inspect`, `unpack`, `3d`, `stabilize` (built-in single-pass 200 Hz `.gcsv` GPU warp), and `live-stab` into a single **100% free Rust + `wgpu` (Vulkan Compute)** binary (`pureview-lab`) to eliminate unfree `torch-bin` (`~2.5 GiB`) and `gyroflow`/`mdk-sdk` (`~3.2 GiB` compile) on NixOS.
+3. **Phase A Expansion (on `pureview-lab`):** Multi-station 3D scanner merger (`merge-scans`), 3-mono super-resolution, synthetic bokeh, and polarization/astro modes.
+4. **Phase C (Untethered NVMe Capture):** Verify USB-C PD + M.2 2230 NVMe hub on phone, build `NvmeStorageManager.kt` + `pureview-ingest`.
+5. **Phase D (Parametric 3D-Printed Rig):** Measure chosen NVMe dock/power bank/heatsink, export `.stl`s from `hardware/rig-openscad/pureview9_cage.scad`, print in PETG/ASA.
+6. **Optional Phase B (Stage-2 Root + ASIC Video):** Back up `/persist` & `/dev/mtd0`, unlock via UU4, test `/vendor/bin/lcc` for filterless 4K mono & burst `.lri` video.
