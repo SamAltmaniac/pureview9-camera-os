@@ -5,6 +5,7 @@ import au.pureview.appliance.camera.CaptureFormat
 import au.pureview.appliance.camera.CaptureSettings
 import au.pureview.appliance.camera.EngineMode
 import au.pureview.appliance.camera.LightVendorPreset
+import au.pureview.appliance.camera.RecordingProfile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -27,11 +28,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Endpoints:
  *  - `GET /`                 — Responsive Dark-Mode Web Studio (Live Viewfinder, Remote Shutter,
- *                              Pro ISO/Shutter/Mode Controls, RAW DNG + JPEG Gallery, ASIC Probe)
+ *                              Pro ISO/Shutter/Mode/EIS/Preset Controls, RAW DNG + JPEG Gallery, ASIC Probe)
  *  - `GET /api/preview.jpg`  — Live low-latency JPEG frame from the camera viewfinder
- *  - `GET /api/status`       — Current camera settings, shot count, and sync status
+ *  - `GET /api/status`       — Current camera settings, shot count, tether, health, sensors, and presets
+ *  - `GET /api/presets`      — Lists all unified multi-axis Recording Profiles
+ *  - `POST /api/preset`      — Applies a Recording Profile atomically across camera + tether + EIS + OLED
  *  - `POST /api/capture`     — Fires remote shutter
- *  - `POST /api/settings`    — Updates ISO, shutter speed, engine mode, format, or Light preset
+ *  - `POST /api/settings`    — Updates ISO, shutter speed, engine mode, format, EIS, or Light preset
  *  - `GET /api/media`        — Lists recent `.dng` and `.jpg` captures
  *  - `GET /media/<name>`     — Streams full-resolution RAW `.dng` or `.jpg` over 5 GHz Wi-Fi
  *  - `GET /api/probe`        — Serves live Camera2 & Light ASIC vendor-tag reconnaissance JSON
@@ -57,6 +60,28 @@ class WifiTetherServer(
         fun launchStockFiveCamera(): Boolean = false
         fun getSensorsJson(): JSONObject = JSONObject()
         fun configureSensors(payload: JSONObject): JSONObject = getSensorsJson()
+        fun isVideoStabilizationSupported(): Boolean = true
+        fun applyRecordingProfile(profile: RecordingProfile): JSONObject {
+            val cur = getCurrentSettings()
+            val updated = cur.copy(
+                engineMode = profile.engineMode,
+                lightPreset = profile.lightPreset,
+                format = profile.format,
+                videoStabilization = profile.videoStabilization,
+                activePreset = profile.id
+            )
+            applyRemoteSettings(updated)
+            val tether = configureTetherStream(
+                JSONObject()
+                    .put("profile", profile.transportProfileId)
+                    .put("rawOffloadOnly", profile.rawOffloadOnly)
+                    .put("oledBlackout", profile.oledBlackout)
+            )
+            return JSONObject()
+                .put("preset", profile.toJson())
+                .put("settings", updated.toJson())
+                .put("tether", tether)
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -170,6 +195,7 @@ class WifiTetherServer(
                 val (queued, synced) = bridge.getUploadStats()
                 val json = JSONObject().apply {
                     put("settings", bridge.getCurrentSettings().toJson())
+                    put("eisSupported", bridge.isVideoStabilizationSupported())
                     put("uploadQueued", queued)
                     put("uploadSynced", synced)
                     put("mediaCount", bridge.listMediaFiles().size)
@@ -178,6 +204,31 @@ class WifiTetherServer(
                     put("sensors", bridge.getSensorsJson())
                 }
                 writeJsonResponse(out, 200, json)
+            }
+
+            method == "GET" && path == "/api/presets" -> {
+                writeJsonResponse(
+                    out,
+                    200,
+                    JSONObject()
+                        .put("activePreset", bridge.getCurrentSettings().activePreset ?: JSONObject.NULL)
+                        .put("presets", RecordingProfile.allToJsonArray())
+                )
+            }
+
+            method == "POST" && path == "/api/preset" -> {
+                val payload = JSONObject(String(body, Charsets.UTF_8).ifBlank { "{}" })
+                val presetId = payload.optString("preset", payload.optString("id", ""))
+                val profile = RecordingProfile.fromId(presetId)
+                if (profile == null) {
+                    writeJsonResponse(
+                        out,
+                        404,
+                        JSONObject().put("error", "unknown_preset").put("available", RecordingProfile.allToJsonArray())
+                    )
+                } else {
+                    writeJsonResponse(out, 200, bridge.applyRecordingProfile(profile))
+                }
             }
 
             method == "GET" && path == "/api/sensors" -> {
@@ -300,6 +351,14 @@ class WifiTetherServer(
                 .let { name -> LightVendorPreset.values().firstOrNull { it.name == name } }
                 ?: cur.lightPreset
 
+            val eis = if (json.has("videoStabilization")) {
+                json.optBoolean("videoStabilization", cur.videoStabilization)
+            } else cur.videoStabilization
+
+            val activePreset = if (json.has("activePreset")) {
+                if (json.isNull("activePreset")) null else json.optString("activePreset", "").ifBlank { null }
+            } else cur.activePreset
+
             val iso = if (json.has("manualIso")) {
                 if (json.isNull("manualIso") || json.optInt("manualIso", 0) <= 0) null
                 else json.optInt("manualIso")
@@ -317,6 +376,8 @@ class WifiTetherServer(
                 engineMode = mode,
                 format = fmt,
                 lightPreset = preset,
+                videoStabilization = eis,
+                activePreset = activePreset,
                 manualIso = iso,
                 manualExposureNs = expNs
             )
@@ -472,6 +533,19 @@ class WifiTetherServer(
         <option value="250000000">1/4s</option>
         <option value="1000000000">1.0s</option>
       </select>
+      <select id="selEis" onchange="pushSettings()">
+        <option value="0">EIS: OFF (Gyroflow)</option>
+        <option value="1">EIS: ON (In-Cam)</option>
+      </select>
+      <select id="selRecPreset" onchange="applyRecPreset()">
+        <option value="">Recording Profile...</option>
+        <option value="cinema-4k-gyro">4K30 Cinema (Gyroflow)</option>
+        <option value="webcam-1080p60-eis">1080p60 Live Webcam (EIS)</option>
+        <option value="handheld-wifi-eis">5GHz Handheld Video (EIS)</option>
+        <option value="scanner-5cam-3d">5-Cam 3D Scanner Station</option>
+        <option value="monochrome-raw-studio">Fine-Art 3x Mono / L-RGB</option>
+        <option value="lowlight-longrange">Low-Light / Safe RF</option>
+      </select>
     </div>
   </div>
   <div class="card">
@@ -501,14 +575,17 @@ async function pollStatus() {
     const r = await fetch('/api/status');
     const d = await r.json();
     const s = d.settings;
+    const eisTag = s.videoStabilization ? ' | EIS:ON' : ' | EIS:OFF';
     document.getElementById('statusBadge').textContent =
-      s.engineLabel + ' | ' + s.formatLabel + ' | Shots: ' + d.mediaCount + ' | Synced: ' + d.uploadSynced;
+      s.engineLabel + ' | ' + s.formatLabel + eisTag + ' | Shots: ' + d.mediaCount + ' | Synced: ' + d.uploadSynced;
     syncingUi = true;
     document.getElementById('selMode').value = s.engineMode;
     document.getElementById('selPreset').value = s.lightPreset;
     document.getElementById('selFormat').value = s.format;
     document.getElementById('selIso').value = s.manualIso || 0;
     document.getElementById('selExp').value = s.manualExposureNs || 0;
+    document.getElementById('selEis').value = s.videoStabilization ? '1' : '0';
+    document.getElementById('selRecPreset').value = s.activePreset || '';
     syncingUi = false;
   } catch (e) {}
 }
@@ -523,9 +600,21 @@ async function pushSettings() {
       engineMode: document.getElementById('selMode').value,
       lightPreset: document.getElementById('selPreset').value,
       format: document.getElementById('selFormat').value,
+      videoStabilization: document.getElementById('selEis').value === '1',
       manualIso: iso > 0 ? iso : null,
       manualExposureNs: exp > 0 ? exp : null
     })
+  });
+  pollStatus();
+}
+async function applyRecPreset() {
+  if (syncingUi) return;
+  const p = document.getElementById('selRecPreset').value;
+  if (!p) return;
+  await fetch('/api/preset', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({preset: p})
   });
   pollStatus();
 }
@@ -675,12 +764,31 @@ setInterval(poll, 2500);
 
   <div class="card">
     <div class="row">
+      <label>Recording Preset</label>
+      <select id="selRecPreset" onchange="applyRecPreset()">
+        <option value="">Custom</option>
+        <option value="cinema-4k-gyro">4K30 Cinema (Gyro)</option>
+        <option value="webcam-1080p60-eis">1080p60 Webcam (EIS)</option>
+        <option value="handheld-wifi-eis">5G Handheld (EIS)</option>
+        <option value="scanner-5cam-3d">5-Cam 3D Scanner</option>
+        <option value="monochrome-raw-studio">3x Mono / L-RGB</option>
+        <option value="lowlight-longrange">Low-Light / Safe RF</option>
+      </select>
+    </div>
+    <div class="row">
       <label>Stream Profile</label>
       <select id="selProfile" onchange="applyProfile()">
         <option value="usb-studio">USB-C 4K30 (100M)</option>
         <option value="usb-1080p60">USB-C 1080p60 (80M)</option>
         <option value="wifi-5g">Wi-Fi 5G 1080p30 (28M)</option>
         <option value="wifi-safe">Wi-Fi Safe 720p30 (10M)</option>
+      </select>
+    </div>
+    <div class="row">
+      <label>In-Cam EIS</label>
+      <select id="selEis" onchange="pushCamSettings()">
+        <option value="0">OFF (Gyroflow)</option>
+        <option value="1">ON (Stabilized)</option>
       </select>
     </div>
     <div class="row">
@@ -757,7 +865,9 @@ async function pollStatus() {
     document.getElementById('vShots').textContent = (d.mediaCount || 0) + ' / ' + (t.droppedVideoFrames || 0);
 
     syncing = true;
+    document.getElementById('selRecPreset').value = s.activePreset || '';
     if (t.profile) document.getElementById('selProfile').value = t.profile;
+    document.getElementById('selEis').value = s.videoStabilization ? '1' : '0';
     document.getElementById('selIso').value = s.manualIso || 0;
     document.getElementById('selExp').value = s.manualExposureNs || 0;
     syncing = false;
@@ -780,6 +890,18 @@ async function toggleBlackout() {
   setToast(await r.text());
   pollStatus();
 }
+async function applyRecPreset() {
+  if (syncing) return;
+  const preset = document.getElementById('selRecPreset').value;
+  if (!preset) return;
+  await fetch('/api/preset', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({preset:preset})
+  });
+  setToast('Preset -> ' + preset);
+  pollStatus();
+}
 async function applyProfile() {
   if (syncing) return;
   const prof = document.getElementById('selProfile').value;
@@ -795,12 +917,17 @@ async function pushCamSettings() {
   if (syncing) return;
   const iso = parseInt(document.getElementById('selIso').value, 10);
   const exp = parseInt(document.getElementById('selExp').value, 10);
+  const eis = document.getElementById('selEis').value === '1';
   await fetch('/api/settings', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({manualIso: iso > 0 ? iso : null, manualExposureNs: exp > 0 ? exp : null})
+    body:JSON.stringify({
+      videoStabilization: eis,
+      manualIso: iso > 0 ? iso : null,
+      manualExposureNs: exp > 0 ? exp : null
+    })
   });
-  setToast('Camera settings updated');
+  setToast('Settings updated (EIS ' + (eis ? 'ON' : 'OFF') + ')');
 }
 pollStatus();
 setInterval(pollStatus, 2000);
@@ -812,6 +939,7 @@ setInterval(pollStatus, 2000);
     private fun formatWatchStatusLine(): String {
         val t = bridge.getTetherStreamStatus()
         val h = bridge.getDeviceHealthJson()
+        val s = bridge.getCurrentSettings()
         val live = t.optBoolean("videoStreaming", false)
         val prof = t.optString("profile", "usb-studio")
         val mbps = t.optInt("currentBitrateMbps", t.optInt("bitrateMbps", 0))
@@ -820,8 +948,9 @@ setInterval(pollStatus, 2000);
         val pwr = h.optString("powerSource", "")
         val temp = h.optDouble("tempC", -1.0)
         val shots = bridge.listMediaFiles().size
+        val eisSuffix = if (s.videoStabilization) " EIS" else ""
 
-        val statePart = if (live) "LIVE [$prof ${mbps}M D:$drops]" else "IDLE [$prof]"
+        val statePart = if (live) "LIVE [$prof ${mbps}M D:$drops$eisSuffix]" else "IDLE [$prof$eisSuffix]"
         val tempPart = if (temp >= 0.0) {
             val hotTag = if (temp >= 45.0) " HOT!" else ""
             String.format("%.1fC%s", temp, hotTag)

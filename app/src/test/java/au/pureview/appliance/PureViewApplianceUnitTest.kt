@@ -55,6 +55,7 @@ class PureViewApplianceUnitTest {
             .put("engineMode", "FAST_CAMERA2_PRO")
             .put("format", "RAW_DNG_ONLY")
             .put("lightPreset", "MONO_3CAM")
+            .put("videoStabilization", true)
             .put("manualIso", 400)
             .put("manualExposureNs", 4_000_000L)
 
@@ -62,16 +63,21 @@ class PureViewApplianceUnitTest {
         assertEquals(EngineMode.FAST_CAMERA2_PRO, updated.engineMode)
         assertEquals(CaptureFormat.RAW_DNG_ONLY, updated.format)
         assertEquals(LightVendorPreset.MONO_3CAM, updated.lightPreset)
+        assertTrue(updated.videoStabilization)
         assertEquals(400, updated.manualIso)
         assertEquals(4_000_000L, updated.manualExposureNs)
 
-        // Resetting back to AUTO via null/0
+        // Resetting back to AUTO via null/0 and disabling EIS
         val reset = WifiTetherServer.applyJsonToSettings(
             updated,
-            JSONObject().put("manualIso", 0).put("manualExposureNs", JSONObject.NULL)
+            JSONObject()
+                .put("manualIso", 0)
+                .put("manualExposureNs", JSONObject.NULL)
+                .put("videoStabilization", false)
         )
         assertNull(reset.manualIso)
         assertNull(reset.manualExposureNs)
+        assertEquals(false, reset.videoStabilization)
     }
 
     @Test
@@ -130,6 +136,19 @@ class PureViewApplianceUnitTest {
             assertTrue(watchHtml.contains("PV9 Watch"))
             val mobileHtml = URL("http://127.0.0.1:$freePort/remote").readText()
             assertTrue(mobileHtml.contains("PureView 9 Remote"))
+
+            // 5. Recording Presets API (list + apply webcam-1080p60-eis -> enables EIS)
+            val presetsJson = JSONObject(URL("http://127.0.0.1:$freePort/api/presets").readText())
+            assertEquals(6, presetsJson.getJSONArray("presets").length())
+            val presetConn = (URL("http://127.0.0.1:$freePort/api/preset").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                outputStream.use { it.write("""{"preset":"webcam-1080p60-eis"}""".toByteArray()) }
+            }
+            assertEquals(200, presetConn.responseCode)
+            assertTrue(activeSettings.videoStabilization)
+            assertEquals("webcam-1080p60-eis", activeSettings.activePreset)
         } finally {
             server.stop()
             tempDir.deleteRecursively()

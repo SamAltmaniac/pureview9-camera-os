@@ -10,6 +10,29 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 
 ---
 
+## 0. Feature Matrix
+
+| Capability | Tool / Component | Locked Stage 1 | Stage 2 Root | Transport / Compute | Status |
+|---|---|:---:|:---:|---|---|
+| **Dedicated Camera OS Launcher** | `au.pureview.appliance` + `pureview-provision` | ✅ | ✅ | Android 10 user-0 debloat (reversible) | Verified on HW |
+| **4K30 100M / 1080p60 80M Video** | `PV9S` (`:9095`) + `pureview-tui` / `pureview-stream-rx` | ✅ | ✅ | USB-C 3.1 + RTX NVDEC (~1% CPU) | Verified on HW |
+| **Adaptive Wi-Fi Video (5G / Safe)** | `wifi-5g` (28M) / `wifi-safe` (10→4M) | ✅ | ✅ | 5 GHz / 2.4 GHz LAN, lossless RAW/IMU | Verified on HW |
+| **6 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether switch | Built & Tested |
+| **In-Camera Real-Time EIS** | `FastCamera2Engine` (`V` key / `--eis` / Web & iPhone) | ✅ | ✅ | Snapdragon 845 Camera2 EIS | Built & Tested |
+| **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` | ✅ | ✅ | RTX GPU Gyroflow + Factory `K` + `vidstab` NVENC | Built & Tested |
+| **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` / `pureview-live-stab-gpu` | ✅ | ✅ | Live `PV9S` → CUDA/CPU warp → `v4l2`/mpv/MKV | Built & Tested |
+| **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
+| **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
+| **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` | ✅ | ✅ | 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` | Verified on HW |
+| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` / `pureview-lri-3d-gpu` (`.#gpu-lab`) | ✅ | ✅ | RTX CUDA 2D plane-sweep stereo, `.ply` 3D cloud, L-RGB fusion | Built & Tested |
+| **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
+| **iPhone / Apple Watch / Web Remotes** | `:8080` bridged on `:8088` (`/`, `/remote`, `/watch/*`) | ✅ | ✅ | LAN HTTP + Shortcuts + Portrait iOS UI | Verified on HW |
+| **Bluetooth HID Remote Shutter** | `BluetoothShutterController` | ✅ | ✅ | Any BT clicker (cross-key debounced) | Verified on HW |
+| **OLED Blackout + USB-C PD Pass** | `B` key / `--blackout` | ✅ | ✅ | Pure-black P-OLED (`0W`) + PD charging | Verified on HW |
+| **Direct `/vendor/bin/lcc` & ASIC I2C** | Stage-2 `priv-app` + Magisk | ❌ *(SELinux)* | ✅ | 4K mono IDI MUX, burst `.lri`, SPI NOR FW R&D | Planned (Stage 2) |
+
+---
+
 ## 1. System Architecture at a Glance
 
 ```text
@@ -17,6 +40,7 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
                        │     Nokia 9 PureView (AOP_sprout, Android 10) │
                        │  • HOME launcher: au.pureview.appliance       │
                        │  • 5× 12MP ZEISS IMX386 + Light ASIC          │
+                       │  • Camera2 EIS + 6 Unified Recording Presets  │
                        │  • RigSensorHub (9-DOF IMU, BMM150 3D Hall,   │
                        │    BMP285 Barometer, CM36686 Lux/Proximity)   │
                        │  • PV9S Binary Server (:9095) + HTTP (:8080)  │
@@ -30,10 +54,11 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
                        ┌───────────────────────────────────────────────┐
                        │     NixOS Host + NVIDIA RTX 2000 (XMonad)     │
                        │  • pureview-tui (Bubble Tea sci-fi deck)      │
-                       │  • mpv NVDEC live monitor (~1% CPU)           │
+                       │  • mpv NVDEC monitor + pureview-live-stab-gpu │
                        │  • Zero-reencode .mkv + 200 Hz Gyroflow .gcsv │
-                       │  • RAW16 .dng + 5-Cam .lri + .pose.json       │
-                       │  • pureview-lri-unpack -> 5× DNG + Contact    │
+                       │  • pureview-stabilize (Gyroflow / vidstab)    │
+                       │  • pureview-lri-unpack -> 5× DNG + cal.json   │
+                       │  • pureview-lri-3d-gpu -> .ply + L-RGB fusion │
                        │  • LAN Reverse Proxy (:8088)                  │
                        └───────────────────────┬───────────────────────┘
                                                │ LAN HTTP (:8088)
@@ -114,18 +139,31 @@ Re-enables all disabled user-0 packages and restores stock launcher & radio sett
 
 ---
 
-## 3. Studio Telemetry Deck (`pureview-tui`) & Tethered Streaming
+## 3. Studio Telemetry Deck (`pureview-tui`), Recording Profiles & Video Stabilization
 
-### 3.1 Launching the Always-On Sci-Fi Telemetry Deck
+### 3.1 Unified Multi-Axis Recording Profiles (`--preset`)
+Instead of juggling 8 separate flags every time you change shoots, use a **Recording Profile** via `--preset <id>` (or press **`X`** in `pureview-tui`, pick it on your iPhone `/remote` or Web Studio `/`, or `POST /api/preset`). Every axis can still be overridden individually afterward.
+
+| Preset ID | Transport | Video Mode | Engine / ASIC | In-Cam EIS | RAW Offload | OLED Blackout | Recommended Stab Workflow |
+|---|---|---|---|---|:---:|:---:|---|
+| **`cinema-4k-gyro`** | `usb-studio` | 4K30 100M HEVC | `FAST_CAMERA2_PRO` / `NONE` | **OFF** | **ON** | **ON** | Post-shoot `pureview-stabilize` (Gyroflow 200 Hz `.gcsv`) |
+| **`webcam-1080p60-eis`** | `usb-1080p60` | 1080p60 80M HEVC | `FAST_CAMERA2_PRO` / `NONE` | **ON** | OFF | **ON** | Live Camera2 EIS (or EIS OFF + `pureview-live-stab-gpu`) |
+| **`handheld-wifi-eis`** | `wifi-5g` | 1080p30 28M adaptive | `FAST_CAMERA2_PRO` / `NONE` | **ON** | OFF | OFF | Live Camera2 EIS (viewfinder awake handheld) |
+| **`scanner-5cam-3d`** | `usb-studio` | 4K30 link + 5-Cam `.lri` | `LIGHT_5CAM_DIRECT` / `DEPTH_1200` | **OFF** | **ON** | OFF | Hardware `LOCK` tripod detect + `.pose.json` |
+| **`monochrome-raw-studio`** | `usb-studio` | 4K30 link + 5-Cam `.lri` | `LIGHT_5CAM_DIRECT` / `MONO_3CAM` | **OFF** | **ON** | OFF | Tripod / `pureview-lri-3d-gpu` L-RGB & 3-mono |
+| **`lowlight-longrange`** | `wifi-safe` | 720p30 10→4M adaptive | `FAST_CAMERA2_PRO` / `NONE` | **OFF** | OFF | OFF | Post-shoot Gyroflow (EIS off prevents dark smear) |
+
 ```bash
-nix run .#pureview-tui -- \
-  --profile usb-studio \
-  --blackout \
-  --raw-offload \
-  --remote-port 8088 \
-  --record ./StudioCaptures \
-  --raw-out ./StudioCaptures/raw
+# One-command cinema studio launch (4K30 100M, clean Gyroflow IMU, OLED blackout, NVMe RAW):
+nix run .#pureview-tui -- --preset cinema-4k-gyro --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# One-command 1080p60 live webcam with in-camera EIS:
+nix run .#pureview-stream-rx -- --preset webcam-1080p60-eis --v4l2 /dev/video10
+
+# One-command 5-camera 3D scanner session:
+nix run .#pureview-tui -- --preset scanner-5cam-3d --remote-port 8088 --raw-out ./StudioCaptures/raw
 ```
+
 * **Standby vs. Auto-Record:** By default, `pureview-tui` boots in **LIVE STANDBY** (live NVDEC monitor running, **not** writing `.mkv` to disk until you press **`R`**). Pass `--auto-record` to begin archiving immediately on launch.
 * **Port `8080` Collision Safety:** If `localhost:8080` is already occupied on your laptop (e.g., by a local LLM server), `pureview-tui` and `pureview-stream-rx` automatically pick a free ephemeral localhost port and forward it to `phone:8080`.
 * **Responsive XMonad Tiling:** Automatically adapts between full 2-column wide view, narrow stacked tiles (`<96` cols), and compact height splits (`<24` / `<18` rows).
@@ -148,6 +186,8 @@ The `PV9S` binary protocol (`:9095`) uses a **two-tier per-client queue**:
 |---|---|---|
 | **`R`** | `REC / STOP` | Start/stop keyframe-aligned zero-reencode `.mkv` + 200 Hz Gyroflow `.gcsv` recording |
 | **`Space`** | `PULSE` | Fire single-sensor RAM RAW16 `.dng` (streamed straight to `--raw-out`, 0 B phone storage) |
+| **`X`** | `MODE` | Cycle the 6 unified multi-axis Recording Profiles (`cinema-4k-gyro`, `webcam-1080p60-eis`, etc.) |
+| **`V`** | `EIS` | Toggle on-phone Camera2 electronic video stabilization (`EIS` vs clean `GYRO`) |
 | **`L`** | `5CAM` | Launch stock Nokia 5-camera app on phone with live `.lri` interceptor armed |
 | **`Z`** | `ZERO` | Zero relative barometer altitude (`ΔALT = 0.0m`) and 3D Hall magnetic baseline for 3D scanning |
 | **`W`** | `WEB` | Open the Web Studio UI in your default browser (`xdg-open`) |
@@ -163,18 +203,43 @@ The `PV9S` binary protocol (`:9095`) uses a **two-tier per-client queue**:
 | **`Q`** | `HALT` | Clean shutdown (closes recorder, stops stream, wakes phone OLED) |
 
 ### 3.4 Headless CLI Receiver (`pureview-stream-rx`)
-All profiles and flags are also available without the TUI for scripting or `v4l2loopback` virtual webcam use:
+All profiles, presets, and flags are also available without the TUI for scripting or `v4l2loopback` virtual webcam use:
 ```bash
-# Wired 1080p60 virtual webcam (/dev/video10 for OBS / OpenCV / Meet):
-nix run .#pureview-stream-rx -- --profile usb-1080p60 --blackout --v4l2 /dev/video10
+# Wired 1080p60 virtual webcam (/dev/video10 for OBS / OpenCV / Meet) with in-camera EIS:
+nix run .#pureview-stream-rx -- --preset webcam-1080p60-eis --v4l2 /dev/video10
 
-# Wireless 5 GHz with auto-reconnect:
-nix run .#pureview-stream-rx -- --profile wifi-5g --host <phone-ip> --reconnect \
-  --blackout --raw-offload --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+# Wireless 5 GHz handheld with EIS and auto-reconnect:
+nix run .#pureview-stream-rx -- --preset handheld-wifi-eis --host <phone-ip> --reconnect \
+  --record ./StudioCaptures --raw-out ./StudioCaptures/raw
 ```
 
-### 3.5 Gyroflow Stabilization Workflow
-Every recorded `.mkv` clip automatically writes a matching `.gcsv` file containing 200 Hz `icm4x6xx` gyroscope + accelerometer samples (essential because the Nokia 9 PureView lenses have no OIS in order to preserve rigid 5-camera stereo calibration). Drop both the `.mkv` and `.gcsv` into **Gyroflow** for cinema-grade stabilization and horizon lock.
+### 3.5 Video Stabilization Suite (All 3 Options)
+Because the Nokia 9 PureView intentionally omits floating hardware OIS to keep its 5 lenses rigidly calibrated, gyro stabilization is unusually accurate. Three complementary modes are built in:
+
+1. **In-Camera Real-Time EIS (`CONTROL_VIDEO_STABILIZATION_MODE`):**
+   - Press **`V`** in `pureview-tui`, pass `--eis`, or use the **In-Cam EIS** selector on Web Studio `/` or iPhone `/remote` (enabled automatically by `webcam-1080p60-eis` and `handheld-wifi-eis`).
+   - *Rule of thumb:* Keep in-camera EIS **OFF** when recording for Gyroflow or `pureview-live-stab` so two stabilizers never double-warp the frame.
+
+2. **Post-Shoot Auto-Stabilizer + Factory Gyroflow Lens Profile (`pureview-stabilize`):**
+   - Every recorded `.mkv` clip automatically writes a matching 200 Hz `icm4x6xx` `.gcsv` IMU log.
+   - `pureview-stabilize` generates an exact **Nokia 9 PureView Gyroflow lens profile** from the phone's factory A1 `K` intrinsics (`3277.07 px` scaled to 4K/1080p/720p, or read from your own `--calibration calibration.json`), then runs **Gyroflow CLI (RTX GPU)** automatically when `gyroflow` is on `PATH`, or falls back to **2-pass FFmpeg `vidstab` with NVIDIA NVENC (`hevc_nvenc`)**:
+   ```bash
+   # Auto-stabilize recorded clips (Gyroflow RTX GPU if installed, else FFmpeg vidstab + NVENC):
+   nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+
+   # Export the factory Nokia 9 Gyroflow lens profile JSON for Gyroflow GUI:
+   nix run .#pureview-stabilize -- --export-lens-profile ./Nokia9_4K30_lens.json --profile-res 3840x2160
+   ```
+
+3. **Real-Time RTX 2000 Live Gyro Stabilization (`pureview-live-stab` / `pureview-live-stab-gpu`):**
+   - Connects directly to the multi-client `PV9S` stream (`:9095`), integrates the live 200 Hz gyro + gravity vector with sample-rate-invariant SLERP smoothing (~2 frames / 33–66 ms latency), warps each frame via exact projective homography `H = K · R_corr · K⁻¹` on your **RTX 2000 Ada CUDA GPU** (or CPU fallback), and feeds `/dev/video10`, `mpv`, or `.mkv`:
+   ```bash
+   # RTX 2000 CUDA live stabilized webcam + horizon lock (keep in-cam EIS OFF on phone):
+   nix develop .#gpu-lab -c pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock --preview
+
+   # Or 100% free CPU fallback:
+   nix run .#pureview-live-stab -- --adb --width 1280 --height 720 --preview
+   ```
 
 ---
 
@@ -308,13 +373,15 @@ All web UIs and REST/Shortcut endpoints are served directly from the phone on po
 | `GET /remote` | Mobile portrait remote HTML |
 | `GET /watch` | Apple Watch compact web remote HTML |
 | `GET /api/preview.jpg` | Single live JPEG frame from viewfinder |
-| `GET /api/status` | Full JSON: `settings`, `tether`, `health` (battery/temp/power), `sensors` (9-DOF/baro/lux/mag), `mediaCount`, upload stats |
+| `GET /api/status` | Full JSON: `settings` (incl. `videoStabilization`, `activePreset`), `eisSupported`, `tether`, `health`, `sensors`, `mediaCount`, upload stats |
+| `GET /api/presets` | List all 6 unified multi-axis Recording Profiles + current `activePreset` |
+| `POST /api/preset` | Apply a unified Recording Profile atomically (`{"preset": "cinema-4k-gyro"}`) across camera, EIS, tether, RAW offload, and OLED |
 | `GET /api/sensors` | Dedicated live `RigSensorHub` JSON snapshot |
 | `POST /api/sensors/config` | Configure triggers (`waveToShootEnabled`, `magneticTriggerEnabled`, `magneticThresholdUt`, `zeroAltitude`, `zeroMagneticBaseline`) |
 | `POST /api/tether` | Configure/start/stop PV9S stream (`profile`, `videoStreaming`, `codec`, `width`, `height`, `fps`, `bitrateMbps`, `rawOffloadOnly`, `oledBlackout`) |
 | `POST /api/capture` | Fire single-sensor shutter |
 | `POST /api/launch-5cam` | Launch stock 5-camera engine (`com.hmdglobal.camera2`) with `.lri` interceptor armed |
-| `POST /api/settings` | Patch `manualIso`, `manualExposureNs`, `manualFocusDiopters`, `engineMode`, `lightPreset`, `format` |
+| `POST /api/settings` | Patch `manualIso`, `manualExposureNs`, `manualFocusDiopters`, `videoStabilization`, `engineMode`, `lightPreset`, `format` |
 | `GET /api/media` / `GET /media/<name>` | List and download captured `.dng` / `.jpg` files |
 | `GET /api/probe` | Live Camera2 & Light ASIC vendor-tag reconnaissance JSON |
 

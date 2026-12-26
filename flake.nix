@@ -86,6 +86,14 @@
             type = "app";
             program = "${pkgs.pureview-lri-3d}/bin/pureview-lri-3d";
           };
+          pureview-stabilize = {
+            type = "app";
+            program = "${pkgs.pureview-stabilize}/bin/pureview-stabilize";
+          };
+          pureview-live-stab = {
+            type = "app";
+            program = "${pkgs.pureview-live-stab}/bin/pureview-live-stab";
+          };
         });
 
       devShells = forAllSystems (system:
@@ -138,6 +146,25 @@
             '';
           };
 
+          pureview-live-stab-gpu = pkgsGpu.stdenv.mkDerivation {
+            pname = "pureview-live-stab-gpu";
+            version = "1.0.0";
+            src = self;
+            nativeBuildInputs = [ pkgsGpu.makeWrapper ];
+            dontBuild = true;
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out/libexec/pureview-video" "$out/bin"
+              install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
+              install -m 0755 tools/video/live_gyro_stab.py "$out/libexec/pureview-video/live_gyro_stab.py"
+              makeWrapper "${gpuPython}/bin/python3" "$out/bin/pureview-live-stab-gpu" \
+                --add-flags "$out/libexec/pureview-video/live_gyro_stab.py" \
+                --prefix PATH : "${pkgsGpu.lib.makeBinPath [ pkgsGpu.android-tools pkgsGpu.ffmpeg pkgsGpu.mpv ]}" \
+                --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib"
+              runHook postInstall
+            '';
+          };
+
           androidComposition = pkgsAndroid.androidenv.composeAndroidPackages {
             platformVersions = [ "34" ];
             buildToolsVersions = [ "34.0.0" ];
@@ -151,7 +178,7 @@
         {
           # Default shell: fast, 100% free software — everything needed to connect the phone,
           # probe Light ASIC tags, inspect APKs/DNGs, provision the appliance, unpack/process
-          # .lri captures (CPU fallback), and receive NVDEC video + RAW16 DNGs over USB-C / Wi-Fi.
+          # .lri captures (CPU fallback), stabilize clips, and receive NVDEC video + RAW16 DNGs.
           default = pkgs.mkShell {
             name = "pureview9-host-shell";
             packages = [
@@ -169,30 +196,34 @@
 
             shellHook = ''
               echo "PureView 9 Camera OS — NixOS Host & RTX Studio Shell"
-              echo "  Tools: pureview-tui | pureview-lri-3d | pureview-lri-unpack | pureview-lri-inspect | pureview-stream-rx | pureview-probe"
+              echo "  Tools: pureview-tui | pureview-stabilize | pureview-live-stab | pureview-lri-3d | pureview-lri-unpack | pureview-stream-rx"
               echo "  Utils: adb | fastboot | mpv (NVDEC) | ffmpeg | jadx | apktool | exiftool | lsusb"
-              echo "  RTX CUDA 3D Lab:   nix develop .#gpu-lab"
-              echo "  Build Android APK: nix develop .#android-build"
+              echo "  RTX CUDA 3D/Video Lab: nix develop .#gpu-lab"
+              echo "  Build Android APK:     nix develop .#android-build"
             '';
           };
 
-          # NVIDIA RTX CUDA 3D Scanner & L-RGB Fusion Lab shell (x86_64-linux):
-          # Provides PyTorch CUDA (torch-bin) + pureview-lri-3d-gpu wired to /run/opengl-driver/lib.
+          # NVIDIA RTX CUDA 3D Scanner, L-RGB Fusion & Real-Time Gyro Stab Lab shell (x86_64-linux):
+          # Provides PyTorch CUDA (torch-bin) + pureview-lri-3d-gpu + pureview-live-stab-gpu.
           gpu-lab = pkgsGpu.mkShell {
             name = "pureview9-rtx-gpu-lab";
             packages = [
               pureview-lri-3d-gpu
+              pureview-live-stab-gpu
               pvPkgs.pureview9-tools
               gpuPython
+              pkgsGpu.ffmpeg
+              pkgsGpu.mpv
               pkgsGpu.exiftool
               pkgsGpu.jq
             ];
 
             shellHook = ''
               export LD_LIBRARY_PATH="/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-              echo "PureView 9 Camera OS — NVIDIA RTX CUDA 3D & L-RGB Lab"
+              echo "PureView 9 Camera OS — NVIDIA RTX CUDA 3D & Live Gyro Stab Lab"
               python3 -c 'import torch; dev = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"; print(f"  PyTorch {torch.__version__} | CUDA: {torch.cuda.is_available()} ({dev})")' 2>/dev/null || true
-              echo "  Run GPU 3D Scanner: pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96"
+              echo "  3D Scanner:      pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96"
+              echo "  Live RTX Stab:   pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock"
             '';
           };
 

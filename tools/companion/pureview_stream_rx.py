@@ -410,6 +410,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="PureView 9 Tethered Studio Receiver (USB-C & 5GHz Wi-Fi Profiles -> NVIDIA NVDEC / v4l2loopback / MKV+Gyroflow / RAW DNG)"
     )
+    RECORDING_PRESETS = {
+        "cinema-4k-gyro": {"profile": "usb-studio", "blackout": True, "raw_offload": True, "eis": False},
+        "webcam-1080p60-eis": {"profile": "usb-1080p60", "blackout": True, "raw_offload": False, "eis": True},
+        "handheld-wifi-eis": {"profile": "wifi-5g", "blackout": False, "raw_offload": False, "eis": True},
+        "scanner-5cam-3d": {"profile": "usb-studio", "blackout": False, "raw_offload": True, "eis": False},
+        "monochrome-raw-studio": {"profile": "usb-studio", "blackout": False, "raw_offload": True, "eis": False},
+        "lowlight-longrange": {"profile": "wifi-safe", "blackout": False, "raw_offload": False, "eis": False},
+    }
+
+    parser.add_argument(
+        "--preset",
+        choices=tuple(RECORDING_PRESETS.keys()),
+        default=None,
+        help="Unified multi-axis recording profile (sets transport, EIS, RAW offload, OLED blackout & phone camera mode atomically)",
+    )
+    parser.add_argument(
+        "--eis",
+        action="store_true",
+        help="Enable on-phone Camera2 electronic video stabilization (keep off for Gyroflow .gcsv)",
+    )
     parser.add_argument(
         "--profile",
         choices=tuple(TRANSPORT_PROFILES.keys()),
@@ -445,6 +465,12 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    if args.preset:
+        rp = RECORDING_PRESETS[args.preset]
+        args.profile = rp["profile"]
+        args.blackout = args.blackout or rp["blackout"]
+        args.raw_offload = args.raw_offload or rp["raw_offload"]
+        args.eis = args.eis or rp["eis"]
     prof = TRANSPORT_PROFILES[args.profile]
 
     use_usb = args.usb or (prof["usb"] and args.host is None)
@@ -465,7 +491,8 @@ def main() -> int:
     rcvbuf = prof["rcvbuf"]
 
     print(
-        f"[*] Profile: {args.profile} | Transport: {'USB-C (adb forward)' if use_usb else f'Wi-Fi ({host})'} "
+        f"[*] Preset: {args.preset or 'custom'} | Profile: {args.profile} | EIS: {'ON' if args.eis else 'OFF (Gyroflow)'} "
+        f"| Transport: {'USB-C (adb forward)' if use_usb else f'Wi-Fi ({host})'} "
         f"| {codec.upper()} {width}x{height}@{fps} {bitrate} Mbps (adaptive={adaptive})"
     )
 
@@ -480,6 +507,30 @@ def main() -> int:
 
     auto_started = False
     if not args.no_auto_start:
+        if args.preset:
+            try:
+                req = urllib.request.Request(
+                    f"http://{host}:{control_port}/api/preset",
+                    data=json.dumps({"preset": args.preset}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5):
+                    pass
+            except Exception:
+                pass
+        elif args.eis:
+            try:
+                req = urllib.request.Request(
+                    f"http://{host}:{control_port}/api/settings",
+                    data=json.dumps({"videoStabilization": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5):
+                    pass
+            except Exception:
+                pass
         ctrl = {
             "profile": args.profile,
             "videoStreaming": True,

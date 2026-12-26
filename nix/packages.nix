@@ -268,6 +268,57 @@ let
     };
   };
 
+  pureview-stabilize = stdenv.mkDerivation {
+    pname = "pureview-stabilize";
+    version = "1.0.0";
+    inherit src;
+
+    nativeBuildInputs = [ makeWrapper ];
+    dontBuild = true;
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/libexec/pureview-video" "$out/bin"
+      install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
+      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-stabilize" \
+        --add-flags "$out/libexec/pureview-video/stabilize_video.py" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.ffmpeg ]}"
+      runHook postInstall
+    '';
+
+    meta = with lib; {
+      description = "Auto-stabilizer & factory Nokia 9 Gyroflow lens profile generator (Gyroflow CLI + FFmpeg vidstab NVENC)";
+      platforms = platforms.linux;
+      mainProgram = "pureview-stabilize";
+    };
+  };
+
+  pureview-live-stab = stdenv.mkDerivation {
+    pname = "pureview-live-stab";
+    version = "1.0.0";
+    inherit src;
+
+    nativeBuildInputs = [ makeWrapper ];
+    dontBuild = true;
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/libexec/pureview-video" "$out/bin"
+      install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
+      install -m 0755 tools/video/live_gyro_stab.py "$out/libexec/pureview-video/live_gyro_stab.py"
+      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-live-stab" \
+        --add-flags "$out/libexec/pureview-video/live_gyro_stab.py" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}"
+      runHook postInstall
+    '';
+
+    meta = with lib; {
+      description = "Real-time low-latency gyro stabilizer for live Nokia 9 PureView PV9S video streams (v4l2loopback / mpv / MKV)";
+      platforms = platforms.linux;
+      mainProgram = "pureview-live-stab";
+    };
+  };
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -281,10 +332,12 @@ let
       pureview-lri-inspect
       pureview-lri-unpack
       pureview-lri-3d
+      pureview-stabilize
+      pureview-live-stab
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, LRI inspector, 5-sensor unpacker & 3D scanner lab, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
+      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, LRI 3D scanner & fusion lab, video stabilizers, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -302,6 +355,8 @@ in
     pureview-lri-inspect
     pureview-lri-unpack
     pureview-lri-3d
+    pureview-stabilize
+    pureview-live-stab
     pureview9-tools
     ;
 }

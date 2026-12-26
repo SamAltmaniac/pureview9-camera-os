@@ -95,9 +95,34 @@ var (
 	}
 	engineCycle = []string{"LIGHT_5CAM_DIRECT", "FAST_CAMERA2_PRO", "HYBRID_STOCK_5CAM"}
 	presetCycle = []string{"FUSION_5CAM", "MONO_3CAM", "DEPTH_1200", "NONE"}
+
+	recPresetOrder = []string{
+		"cinema-4k-gyro",
+		"webcam-1080p60-eis",
+		"handheld-wifi-eis",
+		"scanner-5cam-3d",
+		"monochrome-raw-studio",
+		"lowlight-longrange",
+	}
+	recPresets = map[string]struct {
+		Transport  string
+		Blackout   bool
+		RawOffload bool
+		EIS        bool
+		Label      string
+	}{
+		"cinema-4k-gyro":        {"usb-studio", true, true, false, "4K30 Cinema (Gyroflow)"},
+		"webcam-1080p60-eis":    {"usb-1080p60", true, false, true, "1080p60 Webcam (EIS)"},
+		"handheld-wifi-eis":     {"wifi-5g", false, false, true, "5GHz Handheld (EIS)"},
+		"scanner-5cam-3d":       {"usb-studio", false, true, false, "5-Cam 3D Scanner"},
+		"monochrome-raw-studio": {"usb-studio", false, true, false, "Fine-Art 3x Mono"},
+		"lowlight-longrange":    {"wifi-safe", false, false, false, "Low-Light / Safe RF"},
+	}
 )
 
 type cliConfig struct {
+	preset      string
+	eis         bool
 	profile     string
 	usb         bool
 	host        string
@@ -263,6 +288,12 @@ func (s *StudioState) Start(ctx context.Context) {
 
 	if s.cfg.autoRecord {
 		s.sinks.StartRecording()
+	}
+
+	if s.cfg.preset != "" {
+		go s.ApplyRecordingPreset(s.cfg.preset)
+	} else if s.cfg.eis {
+		go s.patchSetting(map[string]any{"videoStabilization": true}, "IN-CAM EIS ON")
 	}
 
 	if s.streaming || s.cfg.autoRecord {
@@ -697,11 +728,64 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			go m.state.CycleEngine()
 		case "a", "A":
 			go m.state.CyclePreset()
+		case "v", "V":
+			go m.state.ToggleEIS()
+		case "x", "X":
+			go m.state.CycleRecordingPreset()
 		case "z", "Z":
 			go m.state.ZeroScanSensors()
 		}
 	}
 	return m, nil
+}
+
+func (s *StudioState) ToggleEIS() {
+	cur := getBool(s.getNested("settings", "videoStabilization"), false)
+	next := !cur
+	lbl := "EIS OFF (CLEAN GYROFLOW .GCSV)"
+	if next {
+		lbl = "EIS ON (IN-CAM STABILIZED)"
+	}
+	s.patchSetting(map[string]any{"videoStabilization": next}, lbl)
+}
+
+func (s *StudioState) ApplyRecordingPreset(presetID string) {
+	rp, ok := recPresets[presetID]
+	if !ok {
+		return
+	}
+	resp, err := httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/preset"), map[string]any{"preset": presetID})
+	if err != nil {
+		s.Log("PRESET ERR: " + err.Error())
+		return
+	}
+	s.mu.Lock()
+	if tp, exists := transportProfiles[rp.Transport]; exists {
+		s.prof = tp
+	}
+	s.blackout = rp.Blackout
+	s.rawOffload = rp.RawOffload
+	if st, ok := resp["settings"]; ok {
+		s.statusJSON["settings"] = st
+	}
+	if th, ok := resp["tether"]; ok {
+		s.statusJSON["tether"] = th
+	}
+	s.mu.Unlock()
+	s.Log(fmt.Sprintf("RECORDING PRESET -> %s (%s)", presetID, rp.Label))
+}
+
+func (s *StudioState) CycleRecordingPreset() {
+	cur := getString(s.getNested("settings", "activePreset"), "")
+	idx := -1
+	for i, id := range recPresetOrder {
+		if id == cur {
+			idx = i
+			break
+		}
+	}
+	nextID := recPresetOrder[(idx+1)%len(recPresetOrder)]
+	s.ApplyRecordingPreset(nextID)
 }
 
 func (s *StudioState) currentPoseSnapshot() map[string]any {
@@ -1001,10 +1085,16 @@ func (m tuiModel) View() string {
 		magStyle = styleYel
 	}
 
+	eisOn := getBool(cam["videoStabilization"], false)
+	eisTag := styleCyan.Render("GYRO")
+	if eisOn {
+		eisTag = styleGreen.Render("EIS")
+	}
+
 	leftLines = append(leftLines,
 		styleLabel.Render("CELL ")+batStyle.Render("["+makeBar(batRatio, barW)+"] "+batStr),
 		styleLabel.Render("TEMP ")+tempStyle.Render("["+makeBar(tempRatio, barW)+"] "+tempStr),
-		styleLabel.Render("OLED ")+oledLine+styleLabel.Render("  SINK ")+rawLine,
+		styleLabel.Render("OLED ")+oledLine+styleLabel.Render("  SINK ")+rawLine+styleLabel.Render("  STAB ")+eisTag,
 	)
 	if !compactH && len(sensorsMap) > 0 {
 		leftLines = append(leftLines,
@@ -1130,6 +1220,8 @@ func (m tuiModel) View() string {
 	k2 := lipgloss.NewStyle().MaxWidth(w).Render(strings.Join([]string{
 		styleKeycapCyan.Render("L") + " 5CAM",
 		styleKeycapCyan.Render("Z") + " ZERO",
+		styleKeycapCyan.Render("V") + " EIS",
+		styleKeycapCyan.Render("X") + " MODE",
 		styleKeycapCyan.Render("O") + " NVME",
 		styleKeycapCyan.Render("I") + " GAIN",
 		styleKeycapCyan.Render("S") + " GATE",
@@ -1332,6 +1424,8 @@ func maxInt(a, b int) int {
 
 func main() {
 	var cfg cliConfig
+	flag.StringVar(&cfg.preset, "preset", "", "Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange")
+	flag.BoolVar(&cfg.eis, "eis", false, "Enable on-phone Camera2 electronic video stabilization (keep off for Gyroflow)")
 	flag.StringVar(&cfg.profile, "profile", "usb-studio", "Transport profile: usb-studio, usb-1080p60, wifi-5g, wifi-safe")
 	flag.BoolVar(&cfg.usb, "usb", false, "Force USB-C adb forward")
 	flag.StringVar(&cfg.host, "host", "", "Phone IP for wifi-* profiles")
@@ -1353,6 +1447,24 @@ func main() {
 	flag.StringVar(&cfg.rawOutDir, "raw-out", "./StudioCaptures/raw", "Directory for incoming RAW16 .dng")
 	flag.IntVar(&cfg.remotePort, "remote-port", 8088, "LAN bridge port for Apple Watch / iPhone (0=off)")
 	flag.Parse()
+
+	if cfg.preset != "" {
+		rp, ok := recPresets[cfg.preset]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Unknown --preset %q (choose: %s)\n", cfg.preset, strings.Join(recPresetOrder, ", "))
+			os.Exit(2)
+		}
+		cfg.profile = rp.Transport
+		if !cfg.blackout {
+			cfg.blackout = rp.Blackout
+		}
+		if !cfg.rawOffload {
+			cfg.rawOffload = rp.RawOffload
+		}
+		if !cfg.eis {
+			cfg.eis = rp.EIS
+		}
+	}
 
 	prof, ok := transportProfiles[cfg.profile]
 	if !ok {

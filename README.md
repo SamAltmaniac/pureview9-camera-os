@@ -130,9 +130,16 @@ nix run .#pureview-provision -- --apply
 nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 nix run .#pureview-restore
 
-# Sci-Fi Always-On Studio Deck (Charmbracelet Bubble Tea TUI + RTX NVDEC monitor + MKV/Gyroflow + RAM RAW16 + 5-Cam LRI + 9-Sensor Pose + Watch/iPhone bridge):
-nix run .#pureview-tui -- --profile usb-studio --blackout --raw-offload \
+# Sci-Fi Always-On Studio Deck — using Unified Recording Profiles (--preset):
+# Presets: cinema-4k-gyro | webcam-1080p60-eis | handheld-wifi-eis | scanner-5cam-3d | monochrome-raw-studio | lowlight-longrange
+nix run .#pureview-tui -- --preset cinema-4k-gyro \
   --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# Post-Shoot Auto-Stabilizer (Gyroflow RTX GPU + factory Nokia 9 lens profile + FFmpeg vidstab NVENC fallback):
+nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+
+# Real-Time RTX 2000 Live Gyro Stabilizer (live PV9S -> stabilized /dev/video10 webcam or mpv):
+nix develop .#gpu-lab -c pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock --preview
 
 # Inspect & unpack a captured 5-camera Light .lri into 5× 16-bit DNGs, contact sheet & calibration.json:
 nix run .#pureview-lri-inspect -- ./StudioCaptures/raw/PV9_5CAM_*.lri
@@ -142,19 +149,12 @@ nix run .#pureview-lri-unpack -- ./StudioCaptures/raw/PV9_5CAM_*.lri --save-npz
 nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri
 nix develop .#gpu-lab -c pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
 
-# Headless CLI — Wired USB-C 3.1 Studio Mode (4K30 HEVC 100 Mbps):
-nix run .#pureview-stream-rx -- --profile usb-studio --blackout --raw-offload \
+# Headless CLI — Wired USB-C 1080p60 Live Webcam with In-Camera EIS (/dev/video10):
+nix run .#pureview-stream-rx -- --preset webcam-1080p60-eis --v4l2 /dev/video10
+
+# Headless CLI — Wireless 5 GHz Handheld with In-Camera EIS & auto-reconnect:
+nix run .#pureview-stream-rx -- --preset handheld-wifi-eis --host <phone-ip> --reconnect \
   --record ./StudioCaptures --raw-out ./StudioCaptures/raw
-
-# Wired USB-C 1080p60 (80 Mbps HEVC) + virtual webcam /dev/video10 (requires hardware.pureview9.virtualWebcam.enable = true):
-nix run .#pureview-stream-rx -- --profile usb-1080p60 --blackout --v4l2 /dev/video10
-
-# Wireless 5 GHz Wi-Fi Mode (1080p30 HEVC 28 Mbps with adaptive bitrate + lossless RAW/Gyro + auto-reconnect):
-nix run .#pureview-stream-rx -- --profile wifi-5g --host <phone-ip> --reconnect \
-  --blackout --raw-offload --record ./StudioCaptures --raw-out ./StudioCaptures/raw
-
-# Wireless Long-Range / Crowded RF Safe Mode (720p30 HEVC 10 Mbps adaptive down to 4 Mbps):
-nix run .#pureview-stream-rx -- --profile wifi-safe --host <phone-ip> --reconnect
 
 # Full Android APK build shell (JDK 17, Gradle, Android SDK 34, NixOS-patched aapt2 override):
 nix develop .#android-build

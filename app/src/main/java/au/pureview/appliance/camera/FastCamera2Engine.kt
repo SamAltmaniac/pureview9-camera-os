@@ -365,6 +365,13 @@ class FastCamera2Engine(
         }
     }
 
+    fun isVideoStabilizationSupported(): Boolean {
+        val modes = activeCharacteristics
+            ?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            ?: return false
+        return modes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+    }
+
     private fun applyManualAndVendorControls(
         builder: CaptureRequest.Builder,
         isStillCapture: Boolean
@@ -386,12 +393,24 @@ class FastCamera2Engine(
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, s.manualFocusDiopters)
         } else {
-            val afMode = if (isStillCapture) {
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            val afMode = if (!isStillCapture && tetherVideoSurface != null) {
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
             } else {
                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             }
             builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
+        }
+
+        // On-phone Camera2 Electronic Video Stabilization (keep OFF for clean Gyroflow .gcsv!)
+        val eisMode = if (!isStillCapture && s.videoStabilization && isVideoStabilizationSupported()) {
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+        } else {
+            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+        }
+        builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, eisMode)
+        val oisModes = activeCharacteristics?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        if (oisModes != null && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)) {
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         }
 
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)

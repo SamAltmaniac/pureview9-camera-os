@@ -179,6 +179,7 @@ class MainActivity : Activity() {
                 rigSensorHub.applyConfig(payload)
                 return rigSensorHub.toJson()
             }
+            override fun isVideoStabilizationSupported(): Boolean = cameraEngine.isVideoStabilizationSupported()
         })
 
         bindViews()
