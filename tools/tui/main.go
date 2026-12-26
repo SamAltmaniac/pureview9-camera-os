@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -542,10 +543,9 @@ func (s *StudioState) streamLoop(ctx context.Context) {
 				return
 			default:
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-			pkt, err := readPV9SPacket(conn)
+			pkt, err := readPV9SPacketConn(conn, 15*time.Second)
 			if err != nil {
-				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				if errors.Is(err, errIdleTimeout) {
 					continue
 				}
 				s.Log("PV9S LINK INTERRUPTED :: " + err.Error())

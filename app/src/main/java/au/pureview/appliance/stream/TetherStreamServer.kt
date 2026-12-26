@@ -315,6 +315,7 @@ class TetherStreamServer(
                 val pkt = session.takeNext()
                 val srcFile = pkt.sourceFile
                 if (srcFile != null) {
+                    var sentOk = false
                     try {
                         Pv9sProtocol.writeFilePacket(
                             out = out,
@@ -328,13 +329,19 @@ class TetherStreamServer(
                         )
                         out.flush()
                         bytesSent.addAndGet((Pv9sProtocol.HEADER_SIZE + pkt.fileLength).toLong())
+                        sentOk = true
                     } finally {
-                        val ref = fileCleanupRefs[srcFile.absolutePath]
-                        if (ref != null && ref.decrementAndGet() <= 0) {
+                        if (sentOk) {
+                            val ref = fileCleanupRefs[srcFile.absolutePath]
+                            if (ref != null && ref.decrementAndGet() <= 0) {
+                                fileCleanupRefs.remove(srcFile.absolutePath)
+                                try {
+                                    srcFile.delete()
+                                } catch (_: Throwable) {}
+                            }
+                        } else {
+                            // Keep staged file on disk if client dropped mid-transfer so nothing is lost
                             fileCleanupRefs.remove(srcFile.absolutePath)
-                            try {
-                                srcFile.delete()
-                            } catch (_: Throwable) {}
                         }
                     }
                 } else {

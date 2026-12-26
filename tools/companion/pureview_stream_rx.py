@@ -92,18 +92,30 @@ TRANSPORT_PROFILES = {
 }
 
 
-def recv_exact(sock: socket.socket, n: int) -> Optional[bytes]:
+class Pv9sIdleTimeout(TimeoutError):
+    """Raised only when 0 bytes of the next packet header have arrived before timeout."""
+
+
+def recv_exact(sock: socket.socket, n: int, allow_idle_timeout: bool = False) -> Optional[bytes]:
     chunks = bytearray()
     while len(chunks) < n:
-        part = sock.recv(n - len(chunks))
+        try:
+            part = sock.recv(min(262144, n - len(chunks)))
+        except socket.timeout as exc:
+            if allow_idle_timeout and len(chunks) == 0:
+                raise Pv9sIdleTimeout() from exc
+            raise ConnectionError(
+                f"Timed out mid-packet after {len(chunks)}/{n} bytes"
+            ) from exc
         if not part:
             return None
         chunks.extend(part)
     return bytes(chunks)
 
 
-def read_pv9s_packet(sock: socket.socket):
-    hdr = recv_exact(sock, PV9S_HEADER_SIZE)
+def read_pv9s_packet(sock: socket.socket, idle_timeout: float = 2.0):
+    sock.settimeout(idle_timeout)
+    hdr = recv_exact(sock, PV9S_HEADER_SIZE, allow_idle_timeout=True)
     if hdr is None:
         return None
     magic, version, ptype, stream_id, flags, ts_ns, payload_len, seq = struct.unpack(
@@ -113,7 +125,8 @@ def read_pv9s_packet(sock: socket.socket):
         raise ValueError(f"Invalid PV9S magic: {magic!r}")
     if version != PV9S_VERSION:
         raise ValueError(f"Unsupported PV9S version: {version}")
-    payload = recv_exact(sock, payload_len) if payload_len > 0 else b""
+    sock.settimeout(30.0)
+    payload = recv_exact(sock, payload_len, allow_idle_timeout=False) if payload_len > 0 else b""
     if payload is None:
         return None
     return {
@@ -525,7 +538,7 @@ def main() -> int:
                     while not stop_requested:
                         try:
                             pkt = read_pv9s_packet(sock)
-                        except socket.timeout:
+                        except Pv9sIdleTimeout:
                             continue
                         if pkt is None:
                             print("[*] Stream closed by phone.")

@@ -78,9 +78,36 @@ type PV9SPacket struct {
 	Payload     []byte
 }
 
+var errIdleTimeout = errors.New("pv9s idle timeout")
+
 func readPV9SPacket(r io.Reader) (*PV9SPacket, error) {
+	return readPV9SPacketWithDeadline(r, nil, 0)
+}
+
+func readPV9SPacketConn(conn net.Conn, idleTimeout time.Duration) (*PV9SPacket, error) {
+	return readPV9SPacketWithDeadline(conn, conn, idleTimeout)
+}
+
+func readPV9SPacketWithDeadline(r io.Reader, conn net.Conn, idleTimeout time.Duration) (*PV9SPacket, error) {
 	var hdr [pv9sHeaderSize]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+	// Read first byte with idleTimeout: safe to retry only if 0 bytes were consumed.
+	if conn != nil && idleTimeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
+	}
+	n0, err := r.Read(hdr[:1])
+	if err != nil {
+		if n0 == 0 {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				return nil, errIdleTimeout
+			}
+		}
+		return nil, err
+	}
+	// Once byte 0 of a frame has arrived, never swallow timeouts — finish header cleanly.
+	if conn != nil {
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	}
+	if _, err := io.ReadFull(r, hdr[1:]); err != nil {
 		return nil, err
 	}
 	if string(hdr[0:4]) != pv9sMagic {
@@ -94,9 +121,20 @@ func readPV9SPacket(r io.Reader) (*PV9SPacket, error) {
 		return nil, fmt.Errorf("payload too large: %d", payloadLen)
 	}
 	payload := make([]byte, payloadLen)
-	if payloadLen > 0 {
-		if _, err := io.ReadFull(r, payload); err != nil {
-			return nil, err
+	// Read payload in chunks while refreshing the read deadline on progress so 80-150 MB
+	// 5-camera .lri containers never hit a fixed timeout mid-transfer.
+	for off := uint32(0); off < payloadLen; {
+		if conn != nil {
+			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		}
+		end := off + 256*1024
+		if end > payloadLen {
+			end = payloadLen
+		}
+		n, rerr := r.Read(payload[off:end])
+		off += uint32(n)
+		if rerr != nil {
+			return nil, rerr
 		}
 	}
 	return &PV9SPacket{
