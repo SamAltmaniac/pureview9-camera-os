@@ -35,6 +35,7 @@ import au.pureview.appliance.input.BluetoothShutterController
 import au.pureview.appliance.network.ApplianceNetworkService
 import au.pureview.appliance.network.AutoUploadManager
 import au.pureview.appliance.network.WifiTetherServer
+import au.pureview.appliance.sensor.RigSensorHub
 import au.pureview.appliance.stream.ImuGyroStreamer
 import au.pureview.appliance.stream.TetherStreamServer
 import au.pureview.appliance.stream.TetherVideoEncoder
@@ -61,6 +62,7 @@ class MainActivity : Activity() {
     private lateinit var pv9sServer: TetherStreamServer
     private lateinit var videoEncoder: TetherVideoEncoder
     private lateinit var imuStreamer: ImuGyroStreamer
+    private lateinit var rigSensorHub: RigSensorHub
     private val btShutter = BluetoothShutterController()
 
     private lateinit var viewfinderTexture: TextureView
@@ -113,7 +115,11 @@ class MainActivity : Activity() {
         )
         videoEncoder = TetherVideoEncoder(pv9sServer)
         imuStreamer = ImuGyroStreamer(this, pv9sServer)
-        cameraEngine.rawOffloadSink = { bytes, tsNs -> pv9sServer.publishRawDng(bytes, tsNs) }
+        rigSensorHub = RigSensorHub(this)
+        cameraEngine.rawOffloadSink = { bytes, tsNs ->
+            pv9sServer.publishMetadata(JSONObject().put("scanPose", rigSensorHub.toJson()))
+            pv9sServer.publishRawDng(bytes, tsNs)
+        }
 
         tetherServer = WifiTetherServer(port = 8080, bridge = object : WifiTetherServer.ServerBridge {
             override fun getPreviewJpeg(): ByteArray? = cameraEngine.capturePreviewJpegBytes()
@@ -168,10 +174,16 @@ class MainActivity : Activity() {
                 }
                 return true
             }
+            override fun getSensorsJson(): JSONObject = rigSensorHub.toJson()
+            override fun configureSensors(payload: JSONObject): JSONObject {
+                rigSensorHub.applyConfig(payload)
+                return rigSensorHub.toJson()
+            }
         })
 
         bindViews()
         wireCallbacks()
+        rigSensorHub.start()
         ensurePermissionsAndStart()
         maybeEngageKioskLockTask()
     }
@@ -362,6 +374,7 @@ class MainActivity : Activity() {
             override fun onLightLriIntercepted(stagedFile: File, originalName: String, sizeBytes: Long) {
                 val mb = String.format("%.1fMB", sizeBytes / (1024.0 * 1024.0))
                 val deletePhoneCopy = cameraEngine.tetherRawOffloadOnly
+                pv9sServer.publishMetadata(JSONObject().put("scanPose", rigSensorHub.toJson()))
                 val streamed = pv9sServer.publishLightLriFile(
                     file = stagedFile,
                     timestampNs = System.nanoTime(),
@@ -376,6 +389,26 @@ class MainActivity : Activity() {
                     autoUploader.enqueueIfEnabled(stagedFile)
                 }
                 refreshShotAndSyncCounter()
+            }
+        }
+
+        rigSensorHub.listener = object : RigSensorHub.RigEventListener {
+            override fun onMagneticTriggerFired(deltaUt: Float, slot: String) {
+                runOnUiThread {
+                    val msg = String.format("MAG RIG TRIGGER (+%.0fuT | %s)", deltaUt, slot)
+                    txtStatusHud.text = msg
+                    pv9sServer.publishMetadata(JSONObject().put("status", msg))
+                    performShutterAction()
+                }
+            }
+
+            override fun onWaveToShootFired() {
+                runOnUiThread {
+                    val msg = "PROX WAVE-TO-SHOOT TRIGGERED"
+                    txtStatusHud.text = msg
+                    pv9sServer.publishMetadata(JSONObject().put("status", msg))
+                    performShutterAction()
+                }
             }
         }
 
@@ -762,6 +795,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopTetherVideoStream()
+        rigSensorHub.stop()
         pv9sServer.stop()
         tetherServer.stop()
         hybridPipeline.stopWatching()

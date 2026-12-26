@@ -55,6 +55,8 @@ class WifiTetherServer(
         fun toggleTetherRecording(): JSONObject = getTetherStreamStatus()
         fun toggleOledBlackout(): Boolean = false
         fun launchStockFiveCamera(): Boolean = false
+        fun getSensorsJson(): JSONObject = JSONObject()
+        fun configureSensors(payload: JSONObject): JSONObject = getSensorsJson()
     }
 
     private val running = AtomicBoolean(false)
@@ -173,8 +175,18 @@ class WifiTetherServer(
                     put("mediaCount", bridge.listMediaFiles().size)
                     put("tether", bridge.getTetherStreamStatus())
                     put("health", bridge.getDeviceHealthJson())
+                    put("sensors", bridge.getSensorsJson())
                 }
                 writeJsonResponse(out, 200, json)
+            }
+
+            method == "GET" && path == "/api/sensors" -> {
+                writeJsonResponse(out, 200, bridge.getSensorsJson())
+            }
+
+            method == "POST" && path == "/api/sensors/config" -> {
+                val payload = JSONObject(String(body, Charsets.UTF_8).ifBlank { "{}" })
+                writeJsonResponse(out, 200, bridge.configureSensors(payload))
             }
 
             method == "GET" && path == "/watch" -> {

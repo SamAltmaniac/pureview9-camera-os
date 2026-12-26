@@ -587,6 +587,22 @@ func (s *SinkManager) SaveLightLRI(lriBytes []byte, timestampNs uint64) (string,
 	return name, nil
 }
 
+func (s *SinkManager) SavePoseSidecar(mediaName string, pose map[string]any) {
+	if mediaName == "" || len(pose) == 0 {
+		return
+	}
+	dir := s.rawOutDir
+	if dir == "" {
+		dir = "./StudioCaptures/raw"
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	b, err := json.MarshalIndent(pose, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, mediaName+".pose.json"), b, 0o644)
+}
+
 func (s *SinkManager) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

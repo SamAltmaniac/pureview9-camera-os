@@ -186,4 +186,21 @@ class PureViewApplianceUnitTest {
             server.stop()
         }
     }
+
+    @Test
+    fun sensorMathAndMagneticSlotTests() {
+        // Sea-level ISA pressure -> ~0m altitude; lower pressure -> positive altitude
+        assertEquals(0f, au.pureview.appliance.sensor.SensorMath.pressureToAltitudeM(1013.25f), 0.1f)
+        val alt1000 = au.pureview.appliance.sensor.SensorMath.pressureToAltitudeM(1000.0f)
+        assertTrue(alt1000 in 105f..120f)
+
+        // Lux -> EV100 (2.5 lux = EV0, 2560 lux = EV10)
+        assertEquals(0f, au.pureview.appliance.sensor.SensorMath.luxToEv100(2.5f), 0.01f)
+        assertEquals(10f, au.pureview.appliance.sensor.SensorMath.luxToEv100(2560f), 0.01f)
+
+        // 3D Hall-effect magnetometer slot classification
+        assertEquals("NONE", au.pureview.appliance.sensor.SensorMath.classifyMagneticSlot(20f, 30f, 40f, deltaUt = 10f))
+        assertEquals("POS_Z", au.pureview.appliance.sensor.SensorMath.classifyMagneticSlot(15f, -20f, 310f, deltaUt = 260f))
+        assertEquals("NEG_X", au.pureview.appliance.sensor.SensorMath.classifyMagneticSlot(-290f, 40f, 10f, deltaUt = 240f))
+    }
 }

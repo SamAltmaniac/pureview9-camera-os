@@ -143,6 +143,7 @@ type StudioState struct {
 	mbpsHistory  []float64
 	logs         []string
 	statusJSON   map[string]any
+	lastScanPose map[string]any
 	httpClient   *http.Client
 	sinks        *SinkManager
 	remoteProxy  *http.Server
@@ -562,7 +563,11 @@ func (s *StudioState) streamLoop(ctx context.Context) {
 					if codec := getString(meta["codec"], ""); codec != "" {
 						s.sinks.SetCodec(codec)
 					}
-					if msg := getString(meta["status"], ""); msg != "" {
+					if sp, ok := meta["scanPose"].(map[string]any); ok {
+						s.mu.Lock()
+						s.lastScanPose = sp
+						s.mu.Unlock()
+					} else if msg := getString(meta["status"], ""); msg != "" {
 						s.Log("HAL :: " + msg)
 					} else if prof := getString(meta["profile"], ""); prof != "" {
 						s.Log(fmt.Sprintf("STREAM :: %s %s %dx%d@%d",
@@ -586,17 +591,19 @@ func (s *StudioState) streamLoop(ctx context.Context) {
 			case typeGyroBatch:
 				s.sinks.WriteGyro(pkt.Payload)
 			case typeRawDng:
-				if _, err := s.sinks.SaveRawDNG(pkt.Payload, pkt.TimestampNs); err != nil {
+				if name, err := s.sinks.SaveRawDNG(pkt.Payload, pkt.TimestampNs); err != nil {
 					s.Log("RAW DNG SAVE ERR: " + err.Error())
 				} else {
+					s.sinks.SavePoseSidecar(name, s.currentPoseSnapshot())
 					s.mu.Lock()
 					s.rawSaved++
 					s.mu.Unlock()
 				}
 			case typeLightLri:
-				if _, err := s.sinks.SaveLightLRI(pkt.Payload, pkt.TimestampNs); err != nil {
+				if name, err := s.sinks.SaveLightLRI(pkt.Payload, pkt.TimestampNs); err != nil {
 					s.Log("5-CAM LRI SAVE ERR: " + err.Error())
 				} else {
+					s.sinks.SavePoseSidecar(name, s.currentPoseSnapshot())
 					s.mu.Lock()
 					s.lriSaved++
 					s.mu.Unlock()
@@ -690,9 +697,38 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			go m.state.CycleEngine()
 		case "a", "A":
 			go m.state.CyclePreset()
+		case "z", "Z":
+			go m.state.ZeroScanSensors()
 		}
 	}
 	return m, nil
+}
+
+func (s *StudioState) currentPoseSnapshot() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.lastScanPose) > 0 {
+		return s.lastScanPose
+	}
+	if sen, ok := s.statusJSON["sensors"].(map[string]any); ok {
+		return sen
+	}
+	return nil
+}
+
+func (s *StudioState) ZeroScanSensors() {
+	resp, err := httpJSON(s.httpClient, http.MethodPost, s.controlURL("/api/sensors/config"), map[string]any{
+		"zeroAltitude":         true,
+		"zeroMagneticBaseline": true,
+	})
+	if err != nil {
+		s.Log("SENSOR ZERO ERR: " + err.Error())
+		return
+	}
+	s.mu.Lock()
+	s.statusJSON["sensors"] = resp
+	s.mu.Unlock()
+	s.Log("3D SCAN SENSORS ZEROED :: ΔALT=0.0m // MAG BASELINE LOCKED")
 }
 
 func (s *StudioState) LaunchFiveCam() {
@@ -946,11 +982,36 @@ func (m tuiModel) View() string {
 			styleLabel.Render("GAIN ")+styleVal.Render(fmt.Sprintf("%s // %s", isoStr, expStr))+"  "+styleMag.Render(preLbl),
 		)
 	}
+	sensorsMap, _ := st["sensors"].(map[string]any)
+	hdg := getFloat(sensorsMap["headingDeg"], 0)
+	pitch := getFloat(sensorsMap["pitchDeg"], 0)
+	roll := getFloat(sensorsMap["rollDeg"], 0)
+	dAlt := getFloat(sensorsMap["deltaAltitudeM"], 0)
+	luxVal := getFloat(sensorsMap["lux"], 0)
+	magDelta := getFloat(sensorsMap["magDeltaUt"], 0)
+	magSlot := getString(sensorsMap["magAccessorySlot"], "NONE")
+	stillLock := getBool(sensorsMap["isStationary"], false)
+
+	stillTag := styleLabel.Render("MOV")
+	if stillLock {
+		stillTag = styleGreen.Render("LOCK")
+	}
+	magStyle := styleCyan
+	if magSlot != "NONE" {
+		magStyle = styleYel
+	}
+
 	leftLines = append(leftLines,
 		styleLabel.Render("CELL ")+batStyle.Render("["+makeBar(batRatio, barW)+"] "+batStr),
 		styleLabel.Render("TEMP ")+tempStyle.Render("["+makeBar(tempRatio, barW)+"] "+tempStr),
 		styleLabel.Render("OLED ")+oledLine+styleLabel.Render("  SINK ")+rawLine,
 	)
+	if !compactH && len(sensorsMap) > 0 {
+		leftLines = append(leftLines,
+			styleLabel.Render("POSE ")+styleVal.Render(fmt.Sprintf("%03.0f° P%+.0f° R%+.0f° ", hdg, pitch, roll))+stillTag,
+			styleLabel.Render("3D   ")+styleCyan.Render(fmt.Sprintf("Δ%+.1fm ", dAlt))+styleVal.Render(fmt.Sprintf("%.0flx ", luxVal))+magStyle.Render(fmt.Sprintf("M+%.0fµT", magDelta)),
+		)
+	}
 
 	leftBorderColor := colCyan
 	if isRec {
@@ -1068,6 +1129,7 @@ func (m tuiModel) View() string {
 	}, " "))
 	k2 := lipgloss.NewStyle().MaxWidth(w).Render(strings.Join([]string{
 		styleKeycapCyan.Render("L") + " 5CAM",
+		styleKeycapCyan.Render("Z") + " ZERO",
 		styleKeycapCyan.Render("O") + " NVME",
 		styleKeycapCyan.Render("I") + " GAIN",
 		styleKeycapCyan.Render("S") + " GATE",

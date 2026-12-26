@@ -20,6 +20,16 @@ func TestResponsiveXMonadLayouts(t *testing.T) {
 	})
 	state.Log("HAL :: Cam 0 ready (RAW16+PV9S LIVE)")
 	state.Log("ARCHIVE STARTED -> StudioCaptures/PV9_test.mkv")
+	state.statusJSON["sensors"] = map[string]any{
+		"headingDeg":       142.0,
+		"pitchDeg":         1.5,
+		"rollDeg":          -0.4,
+		"deltaAltitudeM":   0.3,
+		"lux":              420.0,
+		"magDeltaUt":       245.0,
+		"magAccessorySlot": "POS_Z",
+		"isStationary":     true,
+	}
 
 	sizes := []struct {
 		name string
