@@ -82,6 +82,10 @@
             type = "app";
             program = "${pkgs.pureview-lri-unpack}/bin/pureview-lri-unpack";
           };
+          pureview-lri-3d = {
+            type = "app";
+            program = "${pkgs.pureview-lri-3d}/bin/pureview-lri-3d";
+          };
         });
 
       devShells = forAllSystems (system:
@@ -99,6 +103,41 @@
             };
           };
 
+          # Separate unfree nixpkgs instance for the NVIDIA CUDA GPU 3D/L-RGB Lab shell.
+          # Uses pre-built `torch-bin` wheel (bundles CUDA/cuDNN runtime libs, zero local
+          # PyTorch compilation) while keeping numpy/scipy/pillow on cache.nixos.org.
+          pkgsGpu = import nixpkgs {
+            inherit system;
+            config = {
+              allowUnfree = true;
+            };
+          };
+
+          gpuPython = pkgsGpu.python3.withPackages (ps: [
+            ps.torch-bin
+            ps.numpy
+            ps.scipy
+            ps.pillow
+          ]);
+
+          pureview-lri-3d-gpu = pkgsGpu.stdenv.mkDerivation {
+            pname = "pureview-lri-3d-gpu";
+            version = "1.0.0";
+            src = self;
+            nativeBuildInputs = [ pkgsGpu.makeWrapper ];
+            dontBuild = true;
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out/libexec/pureview-lri" "$out/bin"
+              install -m 0755 tools/lri/unpack_lri.py "$out/libexec/pureview-lri/unpack_lri.py"
+              install -m 0755 tools/lri/lri_3d_lab.py "$out/libexec/pureview-lri/lri_3d_lab.py"
+              makeWrapper "${gpuPython}/bin/python3" "$out/bin/pureview-lri-3d-gpu" \
+                --add-flags "$out/libexec/pureview-lri/lri_3d_lab.py" \
+                --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib"
+              runHook postInstall
+            '';
+          };
+
           androidComposition = pkgsAndroid.androidenv.composeAndroidPackages {
             platformVersions = [ "34" ];
             buildToolsVersions = [ "34.0.0" ];
@@ -111,8 +150,8 @@
         in
         {
           # Default shell: fast, 100% free software — everything needed to connect the phone,
-          # probe Light ASIC tags, inspect APKs/DNGs, provision the appliance, and receive
-          # ultra-low-latency NVDEC video + RAW16 DNGs over USB-C / 5 GHz Wi-Fi.
+          # probe Light ASIC tags, inspect APKs/DNGs, provision the appliance, unpack/process
+          # .lri captures (CPU fallback), and receive NVDEC video + RAW16 DNGs over USB-C / Wi-Fi.
           default = pkgs.mkShell {
             name = "pureview9-host-shell";
             packages = [
@@ -130,9 +169,30 @@
 
             shellHook = ''
               echo "PureView 9 Camera OS — NixOS Host & RTX Studio Shell"
-              echo "  Tools: pureview-tui | pureview-lri-unpack | pureview-lri-inspect | pureview-stream-rx | pureview-probe | pureview-provision"
+              echo "  Tools: pureview-tui | pureview-lri-3d | pureview-lri-unpack | pureview-lri-inspect | pureview-stream-rx | pureview-probe"
               echo "  Utils: adb | fastboot | mpv (NVDEC) | ffmpeg | jadx | apktool | exiftool | lsusb"
+              echo "  RTX CUDA 3D Lab:   nix develop .#gpu-lab"
               echo "  Build Android APK: nix develop .#android-build"
+            '';
+          };
+
+          # NVIDIA RTX CUDA 3D Scanner & L-RGB Fusion Lab shell (x86_64-linux):
+          # Provides PyTorch CUDA (torch-bin) + pureview-lri-3d-gpu wired to /run/opengl-driver/lib.
+          gpu-lab = pkgsGpu.mkShell {
+            name = "pureview9-rtx-gpu-lab";
+            packages = [
+              pureview-lri-3d-gpu
+              pvPkgs.pureview9-tools
+              gpuPython
+              pkgsGpu.exiftool
+              pkgsGpu.jq
+            ];
+
+            shellHook = ''
+              export LD_LIBRARY_PATH="/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              echo "PureView 9 Camera OS — NVIDIA RTX CUDA 3D & L-RGB Lab"
+              python3 -c "import torch; print(f'  PyTorch {torch.__version__} | CUDA available: {torch.cuda.is_available()}' + (f' ({torch.cuda.get_device_name(0)})' if torch.cuda.is_available() else ''))" 2>/dev/null || true
+              echo "  Run GPU 3D Scanner: pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96"
             '';
           };
 

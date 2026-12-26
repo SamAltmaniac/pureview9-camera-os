@@ -28,9 +28,9 @@ Turn an end-of-life **Nokia 9 PureView** (Android 10, Snapdragon 845, 5× 12MP Z
    - **Embedded Studio & Remotes (`:8080`, bridged on `:8088`):** Desktop Web Studio (`/`), mobile portrait remote (`/remote`), Apple Watch UI (`/watch`), Apple Watch Shortcuts (`/watch/toggle-rec`, `/watch/shutter`, `/watch/status`, `/watch/blackout`), and full sensor/camera JSON REST API.
    - **Bluetooth HID Remote Shutter & Standalone Wi-Fi DNG Auto-Upload (`pureview-dng-receiver`).**
 
-4. **NixOS RTX 2000 Studio Deck & 5-Camera `.lri` Toolkit (`tools/tui/`, `tools/lri/`, `tools/companion/`)**
+4. **NixOS RTX 2000 Studio Deck & 5-Camera `.lri` 3D Lab (`tools/tui/`, `tools/lri/`, `tools/companion/`)**
    - **`pureview-tui`:** Always-on Charmbracelet Bubble Tea sci-fi telemetry deck (responsive XMonad tiling, live 5-node optical array, 3-row throughput oscilloscope, live 9-DOF/baro/Lux/Hall telemetry, NVDEC `mpv` monitor, keyframe-aligned `.mkv` + `.gcsv` recording, `.pose.json` sidecars, LAN Watch/iPhone bridge).
-   - **`pureview-lri-inspect` & `pureview-lri-unpack`:** Inspect and unpack 5-camera `.lri` containers into **5× 16-bit Adobe DNG 1.4 files** (3× true filterless LinearRaw Mono + 2× Bayer CFA RGB with factory `ColorMatrix1` & `AsShotNeutral`), fast previews, 3×2 `contact_sheet.png` with real decoded 2D millimeter lens baseline plot, `calibration.json`, and `raw_stack.npz`.
+   - **`pureview-lri-inspect`, `pureview-lri-unpack` & `pureview-lri-3d`:** Inspect and unpack 5-camera `.lri` containers into **5× 16-bit Adobe DNG 1.4 files** (3× true filterless LinearRaw Mono + 2× Bayer CFA RGB), `contact_sheet.png`, `calibration.json`, and `raw_stack.npz` — then run **`pureview-lri-3d`** (CPU or RTX CUDA via `nix develop .#gpu-lab`) for 5-camera metric depth maps, colored binary `.ply` 3D point clouds with surface normals, and depth-warped 5-sensor L-RGB fusion.
 
 5. **Stage-2 Unlocked Bootloader / AOSP `priv-app` & Parametric 3D Rig (`rom/stage2-aosp-privapp/`, `hardware/rig-openscad/`)**
    - Soong `Android.bp`, `privapp-permissions-pureview.xml`, minimal AOSP 10 (`VNDK 29`) product makefile, Snapdragon 845 tuning, and parametric OpenSCAD cooled NVMe cinema cage.
@@ -137,6 +137,10 @@ nix run .#pureview-tui -- --profile usb-studio --blackout --raw-offload \
 # Inspect & unpack a captured 5-camera Light .lri into 5× 16-bit DNGs, contact sheet & calibration.json:
 nix run .#pureview-lri-inspect -- ./StudioCaptures/raw/PV9_5CAM_*.lri
 nix run .#pureview-lri-unpack -- ./StudioCaptures/raw/PV9_5CAM_*.lri --save-npz
+
+# 5-Camera Metric Depth, Binary .PLY 3D Point Cloud & L-RGB Fusion (CPU fallback OR RTX CUDA GPU):
+nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri
+nix develop .#gpu-lab -c pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
 
 # Headless CLI — Wired USB-C 3.1 Studio Mode (4K30 HEVC 100 Mbps):
 nix run .#pureview-stream-rx -- --profile usb-studio --blackout --raw-offload \

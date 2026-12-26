@@ -211,6 +211,31 @@ Creates `<lri_stem>_unpacked/` containing:
 
 Useful flags: `--out <dir>`, `--no-dng`, `--no-preview`, `--save-npz`, `--no-flip`.
 
+### 4.4 RTX 2000 CUDA 3D Scanner & 5-Sensor L-RGB Fusion Lab (`pureview-lri-3d`)
+Turns any captured `.lri` (or `_unpacked/` folder) into a **metric 3D point cloud, 16-bit depth map, 3D surface normals, and depth-warped 5-sensor L-RGB fused photograph** using the phone's real 25.80 mm hexagonal optical array:
+
+```bash
+# Option A — NVIDIA RTX CUDA GPU acceleration (recommended on RTX 2000 Ada):
+nix develop .#gpu-lab
+pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96
+
+# Option B — Instant 100% free CPU fallback (works directly from default shell):
+nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri
+```
+
+Creates `<lri_stem>_3d/` containing:
+| Output File | Description |
+|---|---|
+| `pointcloud.ply` | Binary little-endian colored **3D point cloud with per-point surface normals** (`x, y, z, nx, ny, nz, r, g, b`, default millimeters; pass `--units m` for meters). Open directly in **Blender**, **CloudCompare**, **MeshLab**, or **Open3D**. |
+| `fusion_compare.png` | **2×2 Studio Review Board:** Single RGB sensor (`A1`) vs 5-sensor L-RGB Fusion vs Turbo metric depth map vs 3D surface normals. |
+| `fused_lrgb.png` | Depth-warped **5-sensor L-RGB fusion** combining the 3 filterless monochrome sensors (~2.4× higher photon efficiency) for luminance with both RGB sensors (`A1`+`A5`, factory D65 `ForwardMatrix` → sRGB) for chroma. |
+| `fused_mono3.png` | Pure **3-sensor filterless monochrome** B&W master (zero Bayer demosaicing). |
+| `depth_mm.npy` & `depth_16bit_mm.png` | Exact per-pixel metric depth in millimeters (`float32` NumPy array + `uint16` PNG encoding `0..65535 mm`). |
+| `depth_vis.png`, `normals.png`, `confidence.png` | Google Turbo inverse-depth visualization (near=red → far=blue), 3D surface normal map, and ZNCC stereo confidence mask. |
+| `scan_station.json` | Machine-readable station manifest merging optical stats with the capture's `RigSensorHub` `.pose.json` sidecar (9-DOF orientation, `ΔALT`, Lux, magnetic accessory slot). |
+
+Useful flags: `--device auto|cuda|torch-cpu|cpu`, `--stereo-width 1200`, `--planes 96`, `--min-depth-mm 150`, `--max-depth-mm 5000`, `--window 7`, `--conf-thresh 0.08`, `--units mm|m`, `-o <dir>`.
+
 ---
 
 ## 5. 3D Scanner Rig & Full 9-Sensor Hub (`RigSensorHub`)
@@ -258,7 +283,7 @@ curl -s -X POST http://127.0.0.1:8088/api/sensors/config \
 2. Hold the rig at your starting scan height and press **`Z`** (zeros `ΔALT = 0.0m` and locks ambient magnetic baseline).
 3. Press **`L`** to enter 5-camera mode; walk around your object pausing briefly until `POSE` shows green **`LOCK`** (or use a tripod/turntable) and snap 5-camera `.lri` shots at each station.
 4. Each shot lands as `PV9_5CAM_<ts>.lri` + `PV9_5CAM_<ts>.lri.pose.json` (with 9-DOF quaternion, gravity, heading, relative altitude, and Lux).
-5. Unpack each scan station with `pureview-lri-unpack --save-npz` to extract the 5 calibrated 12 MP frames + `calibration.json`.
+5. Reconstruct metric depth, colored `.ply` point cloud, and L-RGB fusion per station using `pureview-lri-3d-gpu` (inside `nix develop .#gpu-lab`) or `nix run .#pureview-lri-3d -- ./StudioCaptures/raw/PV9_5CAM_*.lri`.
 
 ---
 

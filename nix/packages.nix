@@ -217,7 +217,7 @@ let
     };
   };
 
-  lriPython = pkgs.python3.withPackages (ps: [ ps.numpy ps.pillow ]);
+  lriPython = pkgs.python3.withPackages (ps: [ ps.numpy ps.scipy ps.pillow ]);
 
   pureview-lri-unpack = stdenv.mkDerivation {
     pname = "pureview-lri-unpack";
@@ -243,6 +243,31 @@ let
     };
   };
 
+  pureview-lri-3d = stdenv.mkDerivation {
+    pname = "pureview-lri-3d";
+    version = "1.0.0";
+    inherit src;
+
+    nativeBuildInputs = [ makeWrapper ];
+    dontBuild = true;
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/libexec/pureview-lri" "$out/bin"
+      install -m 0755 tools/lri/unpack_lri.py "$out/libexec/pureview-lri/unpack_lri.py"
+      install -m 0755 tools/lri/lri_3d_lab.py "$out/libexec/pureview-lri/lri_3d_lab.py"
+      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-lri-3d" \
+        --add-flags "$out/libexec/pureview-lri/lri_3d_lab.py"
+      runHook postInstall
+    '';
+
+    meta = with lib; {
+      description = "5-camera computational 3D scanner & L-RGB fusion lab for Nokia 9 PureView .lri captures (metric depth, binary .ply point cloud, normals, 5-sensor L-RGB fusion)";
+      platforms = platforms.linux;
+      mainProgram = "pureview-lri-3d";
+    };
+  };
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -255,10 +280,11 @@ let
       pureview-tui
       pureview-lri-inspect
       pureview-lri-unpack
+      pureview-lri-3d
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, LRI inspector & 5-sensor unpacker, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
+      description = "Complete host toolkit (ADB/fastboot + recon, provisioning, rollback, Bubble Tea sci-fi TUI, LRI inspector, 5-sensor unpacker & 3D scanner lab, PV9S studio receiver, and DNG receiver) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -275,6 +301,7 @@ in
     pureview-tui
     pureview-lri-inspect
     pureview-lri-unpack
+    pureview-lri-3d
     pureview9-tools
     ;
 }

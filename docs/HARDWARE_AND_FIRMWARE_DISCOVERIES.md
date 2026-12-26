@@ -72,6 +72,8 @@ Measured directly from unpacking real captured file `PV9_5CAM_20261227_013125_20
    ```
    10-bit IMX386 black pedestal = `64`, white saturation = `1023`.
 3. **Extrinsics Bundle Index:** Intrinsics `K` appear in `geometry.focus_bundles[0..1]`, while canonical 3D `[R | t]` extrinsics appear in **`geometry.focus_bundles[2]`** (always scan all bundles for `R` and `t`).
+4. **Verified 3D Projection Sign Convention:** Empirically confirmed against pixel parallax across real `A1`–`A5` captures: `X_src = R_rel · X_ref + t_rel` (with `X` = +right / `+u`, `Y` = +down / `+v`, `Z` = +forward in mm), yielding exact fronto-parallel plane-sweep homography `H(z) = K_src (R_rel + t_rel [0, 0, 1] / z) K_ref⁻¹` (verified in `tools/lri/test_lri_3d_lab.py` to `0.003 mm` median accuracy on a synthetic `320 mm` plane).
+5. **D65 Color Science & White-Balance Ratios:** Per-sensor D65 calibration stores `rg_ratio ≈ 0.429` (`R/G`) and `bg_ratio ≈ 0.635` (`B/G`) for a neutral target (so linear white balance divides `R / rg_ratio` and `B / bg_ratio`), and `forward_matrix` rows sum exactly to the Adobe DNG D50 PCS white point `[0.9642, 1.0000, 0.8252]` (mapping camera WB RGB → CIE XYZ D50 → linear sRGB).
 
 ---
 
@@ -143,5 +145,6 @@ This section logs approaches we tested or proved impossible so future work never
 | **Strict `set -e` BT Shell Toggle** | `adb shell svc bluetooth enable` under `set -e` in `provision_appliance.sh` | Android 10 shell restrictions return non-zero, aborting provisioning mid-run. | Wrapped non-critical shell toggles in non-fatal `run_adb_opt` helper. |
 | **Python `curses` TUI** | Initial terminal dashboard in `tools/companion/pureview_tui.py` | Clunky rendering and poor XMonad resize behavior compared to modern Lip Gloss layouts. | Replaced with vendored Go Charmbracelet Bubble Tea + Lip Gloss (`tools/tui/`, `pureview-tui`). |
 | **Pillow Opening CFA/LinearRaw DNG** | Calling `PIL.Image.open()` on unpacked 16-bit DNG (`32803` CFA / `34892` LinearRaw) | Pillow rejects RAW DNG `PhotometricInterpretation` codes by design. | Use Darktable / RawTherapee / `rawpy` / direct TIFF IFD parsing (previews saved as `.png` alongside `.dng`). |
+| **Global `cudaSupport = true` in Flake** | Enabling `cudaSupport = true` globally on nixpkgs without a CUDA binary cache | Triggers multi-hour local C++/nvcc builds of PyTorch & dependencies on laptops without `cache.nixos-cuda.org`. | Isolate `devShells.gpu-lab` using pre-built `torch-bin` wheel + `LD_LIBRARY_PATH=/run/opengl-driver/lib` while keeping `numpy`/`scipy`/`pillow` on `cache.nixos.org`. |
 | **PLA for Cinema Cage Rig** | Printing phone cage / heatsink mount in standard PLA | PLA softens around ~55 °C, right where the SD845 + Light ASIC + battery dump heat. | Print structural cage & thermal mounts in **PETG / PETG-CF / ASA** (`80–105 °C` heat deflection). |
 
