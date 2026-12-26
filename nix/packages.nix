@@ -280,14 +280,15 @@ let
       runHook preInstall
       mkdir -p "$out/libexec/pureview-video" "$out/bin"
       install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
-      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-stabilize" \
+      install -m 0755 tools/video/live_gyro_stab.py "$out/libexec/pureview-video/live_gyro_stab.py"
+      makeWrapper "${lriPython}/bin/python3" "$out/bin/pureview-stabilize" \
         --add-flags "$out/libexec/pureview-video/stabilize_video.py" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.gyroflow pkgs.ffmpeg ]}"
+        --prefix PATH : "${lib.makeBinPath [ pkgs.ffmpeg ]}"
       runHook postInstall
     '';
 
     meta = with lib; {
-      description = "Auto-stabilizer & factory Nokia 9 Gyroflow lens profile generator (Gyroflow CLI + FFmpeg vidstab NVENC)";
+      description = "Auto-stabilizer & factory Nokia 9 Gyroflow lens profile generator (built-in 200Hz .gcsv gyro warp, Gyroflow CLI if present, and FFmpeg vidstab NVENC)";
       platforms = platforms.linux;
       mainProgram = "pureview-stabilize";
     };

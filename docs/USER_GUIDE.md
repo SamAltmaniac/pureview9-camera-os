@@ -232,8 +232,11 @@ Because the Nokia 9 PureView intentionally omits floating hardware OIS to keep i
    - Every recorded `.mkv` clip automatically writes a matching 200 Hz `icm4x6xx` `.gcsv` IMU log.
    - `pureview-stabilize` generates an exact **Nokia 9 PureView Gyroflow lens profile** from the phone's factory A1 `K` intrinsics (`3277.07 px` scaled to 4K/1080p/720p, or read from your own `--calibration calibration.json`), then runs **Gyroflow CLI (RTX GPU)** automatically when `gyroflow` is on `PATH`, or falls back to **2-pass FFmpeg `vidstab` with NVIDIA NVENC (`hevc_nvenc`)**:
    ```bash
-   # Auto-stabilize recorded clips (Gyroflow RTX GPU if installed, else FFmpeg vidstab + NVENC):
-   nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+   # Recommended — Real RTX GPU Gyroflow CLI (uses 200 Hz .gcsv + factory Nokia 9 K lens profile):
+   nix run .#pureview-stabilize-gyroflow -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+
+   # 100% free FFmpeg vidstab + NVIDIA NVENC fallback (no unfree mdk-sdk):
+   nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv
 
    # Export the factory Nokia 9 Gyroflow lens profile JSON for Gyroflow GUI:
    nix run .#pureview-stabilize -- --export-lens-profile ./Nokia9_4K30_lens.json --profile-res 3840x2160

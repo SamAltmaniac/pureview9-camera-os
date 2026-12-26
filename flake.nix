@@ -90,6 +90,35 @@
             type = "app";
             program = "${pkgs.pureview-stabilize}/bin/pureview-stabilize";
           };
+          pureview-stabilize-gyroflow =
+            let
+              pkgsUnfree = import nixpkgs {
+                inherit system;
+                config.allowUnfree = true;
+              };
+              gfWrapper = pkgsUnfree.stdenv.mkDerivation {
+                pname = "pureview-stabilize-gyroflow";
+                version = "1.0.0";
+                src = self;
+                nativeBuildInputs = [ pkgsUnfree.makeWrapper ];
+                dontBuild = true;
+                installPhase = ''
+                  runHook preInstall
+                  mkdir -p "$out/libexec/pureview-video" "$out/bin"
+                  install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
+                  install -m 0755 tools/video/live_gyro_stab.py "$out/libexec/pureview-video/live_gyro_stab.py"
+                  makeWrapper "${pkgsUnfree.python3}/bin/python3" "$out/bin/pureview-stabilize-gyroflow" \
+                    --add-flags "$out/libexec/pureview-video/stabilize_video.py" \
+                    --prefix PATH : "${pkgsUnfree.lib.makeBinPath [ pkgsUnfree.gyroflow pkgsUnfree.ffmpeg ]}" \
+                    --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib"
+                  runHook postInstall
+                '';
+              };
+            in
+            {
+              type = "app";
+              program = "${gfWrapper}/bin/pureview-stabilize-gyroflow";
+            };
           pureview-live-stab = {
             type = "app";
             program = "${pkgs.pureview-live-stab}/bin/pureview-live-stab";
@@ -199,12 +228,13 @@
               echo "  Tools: pureview-tui | pureview-stabilize | pureview-live-stab | pureview-lri-3d | pureview-lri-unpack | pureview-stream-rx"
               echo "  Utils: adb | fastboot | mpv (NVDEC) | ffmpeg | jadx | apktool | exiftool | lsusb"
               echo "  RTX CUDA 3D/Video Lab: nix develop .#gpu-lab"
+              echo "  Gyroflow GPU CLI:      nix run .#pureview-stabilize-gyroflow -- <clip.mkv>"
               echo "  Build Android APK:     nix develop .#android-build"
             '';
           };
 
           # NVIDIA RTX CUDA 3D Scanner, L-RGB Fusion & Real-Time Gyro Stab Lab shell (x86_64-linux):
-          # Provides PyTorch CUDA (torch-bin) + pureview-lri-3d-gpu + pureview-live-stab-gpu.
+          # Provides PyTorch CUDA (torch-bin) + pureview-lri-3d-gpu + pureview-live-stab-gpu + gyroflow.
           gpu-lab = pkgsGpu.mkShell {
             name = "pureview9-rtx-gpu-lab";
             packages = [
@@ -212,6 +242,7 @@
               pureview-live-stab-gpu
               pvPkgs.pureview9-tools
               gpuPython
+              pkgsGpu.gyroflow
               pkgsGpu.ffmpeg
               pkgsGpu.mpv
               pkgsGpu.exiftool
@@ -224,6 +255,7 @@
               python3 -c 'import torch; dev = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"; print(f"  PyTorch {torch.__version__} | CUDA: {torch.cuda.is_available()} ({dev})")' 2>/dev/null || true
               echo "  3D Scanner:      pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96"
               echo "  Live RTX Stab:   pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock"
+              echo "  Gyroflow CLI:    pureview-stabilize ./StudioCaptures/PV9_*.mkv --horizon-lock"
             '';
           };
 

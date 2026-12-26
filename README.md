@@ -135,8 +135,8 @@ nix run .#pureview-restore
 nix run .#pureview-tui -- --preset cinema-4k-gyro \
   --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
 
-# Post-Shoot Auto-Stabilizer (Gyroflow RTX GPU + factory Nokia 9 lens profile + FFmpeg vidstab NVENC fallback):
-nix run .#pureview-stabilize -- ./StudioCaptures/PV9_*.mkv --horizon-lock
+# Post-Shoot Auto-Stabilizer (RTX GPU Gyroflow + factory Nokia 9 lens profile; or free FFmpeg vidstab via .#pureview-stabilize):
+nix run .#pureview-stabilize-gyroflow -- ./StudioCaptures/PV9_*.mkv --horizon-lock
 
 # Real-Time RTX 2000 Live Gyro Stabilizer (live PV9S -> stabilized /dev/video10 webcam or mpv):
 nix develop .#gpu-lab -c pureview-live-stab-gpu --adb --v4l2 /dev/video10 --horizon-lock --preview
