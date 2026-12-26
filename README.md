@@ -2,7 +2,7 @@
 
 Turn an end-of-life **Nokia 9 PureView** (Android 10, Snapdragon 845, 5× 12MP ZEISS sensors + Light Lux Capacitor ASIC) into a stripped-down, dedicated **Wi-Fi + Bluetooth + USB-C Tethered & Untethered Computational Camera Rig**.
 
-> **Master Plan & Future Roadmap:** See [`docs/ROADMAP_AND_ARCHITECTURE.md`](docs/ROADMAP_AND_ARCHITECTURE.md) for the full plan covering 5-sensor `.lri` RTX 2000 GPU pipelines, multi-sensor "video `.lri`" (Stage-2 root/ASIC), untethered USB-C PD + NVMe SSD field capture, and the modular 3D-printed cooled cinema rig.
+> **Master Plan & Hardware Rig:** See [`docs/ROADMAP_AND_ARCHITECTURE.md`](docs/ROADMAP_AND_ARCHITECTURE.md) for the full software/multi-camera roadmap and [`hardware/rig-openscad/BUILD_PLAN.md`](hardware/rig-openscad/BUILD_PLAN.md) for the 3D-printed cooled NVMe cinema cage BOM, concept render, and parametric OpenSCAD CAD.
 
 ---
 
