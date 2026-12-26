@@ -191,7 +191,7 @@
             shellHook = ''
               export LD_LIBRARY_PATH="/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               echo "PureView 9 Camera OS — NVIDIA RTX CUDA 3D & L-RGB Lab"
-              python3 -c "import torch; print(f'  PyTorch {torch.__version__} | CUDA available: {torch.cuda.is_available()}' + (f' ({torch.cuda.get_device_name(0)})' if torch.cuda.is_available() else ''))" 2>/dev/null || true
+              python3 -c 'import torch; dev = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"; print(f"  PyTorch {torch.__version__} | CUDA: {torch.cuda.is_available()} ({dev})")' 2>/dev/null || true
               echo "  Run GPU 3D Scanner: pureview-lri-3d-gpu ./StudioCaptures/raw/PV9_5CAM_*.lri --stereo-width 1200 --planes 96"
             '';
           };
