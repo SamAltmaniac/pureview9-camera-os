@@ -2,7 +2,9 @@ mod dng;
 mod gpu;
 mod gyro;
 mod lri;
+mod pv9s;
 mod stereo3d;
+mod tui;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
@@ -13,7 +15,7 @@ use std::path::PathBuf;
 #[command(
     name = "pureview-lab",
     version,
-    about = "100% Free Native Rust + wgpu (Vulkan Compute) 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView"
+    about = "100% Free Native Rust + wgpu (Vulkan Compute) Telemetry Deck, 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -22,6 +24,75 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Cyberpunk Sci-Fi Telemetry Deck & RTX NVDEC Studio Controller (Ratatui, XMonad-responsive)
+    Tui {
+        /// Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange, security-night-close
+        #[arg(long)]
+        preset: Option<String>,
+        /// Enable on-phone Camera2 electronic video stabilization (keep off for Gyroflow)
+        #[arg(long)]
+        eis: bool,
+        /// Transport profile: usb-studio, usb-1080p60, wifi-5g, wifi-safe
+        #[arg(long, default_value = "usb-studio")]
+        profile: String,
+        /// Force USB-C adb forward
+        #[arg(long)]
+        usb: bool,
+        /// Phone IP for wifi-* profiles
+        #[arg(long, default_value = "")]
+        host: String,
+        /// PV9S stream port
+        #[arg(long, default_value_t = 9095)]
+        port: u16,
+        /// Phone HTTP control port
+        #[arg(long, default_value_t = 8080)]
+        control_port: u16,
+        /// Override codec: hevc or h264
+        #[arg(long)]
+        codec: Option<String>,
+        /// Override width
+        #[arg(long, default_value_t = 0)]
+        width: u32,
+        /// Override height
+        #[arg(long, default_value_t = 0)]
+        height: u32,
+        /// Override FPS
+        #[arg(long, default_value_t = 0)]
+        fps: u32,
+        /// Override bitrate in Mbps
+        #[arg(long, default_value_t = 0)]
+        bitrate: u32,
+        /// Do not auto-start video stream
+        #[arg(long)]
+        no_auto_start: bool,
+        /// Start MKV+Gyroflow clip recording immediately on boot
+        #[arg(long)]
+        auto_record: bool,
+        /// Start with phone OLED blackout enabled
+        #[arg(long)]
+        blackout: bool,
+        /// Stream RAW16 DNG straight to NVMe (0B phone storage)
+        #[arg(long)]
+        raw_offload: bool,
+        /// mpv/ffmpeg hardware decode backend
+        #[arg(long, default_value = "nvdec")]
+        hwdec: String,
+        /// Start without launching mpv monitor
+        #[arg(long)]
+        no_monitor: bool,
+        /// Optional v4l2loopback device (e.g. /dev/video10)
+        #[arg(long, default_value = "")]
+        v4l2: String,
+        /// Directory for zero-reencode .mkv + Gyroflow .gcsv
+        #[arg(long, default_value = "")]
+        record: String,
+        /// Directory for incoming RAW16 .dng & 5-cam .lri
+        #[arg(long, default_value = "./StudioCaptures/raw")]
+        raw_out: String,
+        /// LAN bridge port for Apple Watch / iPhone (0=off)
+        #[arg(long, default_value_t = 8088)]
+        remote_port: u16,
+    },
     /// Inspect Nokia 9 PureView Light .lri (LELR) 5-camera raw container structure
     Inspect {
         /// Path to .lri file
@@ -200,6 +271,56 @@ enum Commands {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Tui {
+            preset,
+            eis,
+            profile,
+            usb,
+            host,
+            port,
+            control_port,
+            codec,
+            width,
+            height,
+            fps,
+            bitrate,
+            no_auto_start,
+            auto_record,
+            blackout,
+            raw_offload,
+            hwdec,
+            no_monitor,
+            v4l2,
+            record,
+            raw_out,
+            remote_port,
+        } => {
+            tui::run_tui(tui::TuiConfig {
+                preset,
+                eis,
+                profile,
+                usb,
+                host,
+                port,
+                control_port,
+                codec,
+                width,
+                height,
+                fps,
+                bitrate,
+                no_auto_start,
+                auto_record,
+                blackout,
+                raw_offload,
+                hwdec,
+                no_monitor,
+                v4l2,
+                record_dir: record,
+                raw_out_dir: raw_out,
+                remote_port,
+            })?;
+        }
+
         Commands::Inspect {
             lri_file,
             json,
@@ -872,29 +993,194 @@ mod tests {
 
     #[test]
     fn test_pv9s_packet_and_gcsv_parser() {
-        // PV9S 22-byte header round-trip
+        // Real 24-byte PV9S header round-trip (matches Pv9sProtocol.kt)
         let payload = b"1000000000,0.01,-0.02,0.03,0.1,9.8,0.2\n";
         let mut pkt = Vec::new();
-        pkt.extend_from_slice(gyro::PV9S_MAGIC);
-        pkt.push(1); // version
-        pkt.push(gyro::TYPE_GYRO_BATCH);
-        pkt.extend_from_slice(&0u16.to_be_bytes());
-        pkt.extend_from_slice(&0u16.to_be_bytes());
-        pkt.extend_from_slice(&123456789i64.to_be_bytes());
+        pkt.extend_from_slice(pv9s::PV9S_MAGIC);
+        pkt.push(pv9s::PV9S_VERSION);
+        pkt.push(pv9s::TYPE_GYRO_BATCH);
+        pkt.push(0); // stream_id
+        pkt.push(pv9s::FLAG_HEVC);
+        pkt.extend_from_slice(&123456789u64.to_be_bytes());
         pkt.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        pkt.extend_from_slice(&7u32.to_be_bytes()); // sequence
         pkt.extend_from_slice(payload);
 
         let mut cur = Cursor::new(pkt);
-        let (ptype, flags, ts, body) = gyro::read_pv9s_packet(&mut cur).unwrap();
-        assert_eq!(ptype, gyro::TYPE_GYRO_BATCH);
-        assert_eq!(flags, 0);
-        assert_eq!(ts, 123456789);
-        assert_eq!(body, payload);
+        let parsed = pv9s::read_pv9s_packet(&mut cur).unwrap();
+        assert_eq!(parsed.ptype, pv9s::TYPE_GYRO_BATCH);
+        assert_eq!(parsed.flags, pv9s::FLAG_HEVC);
+        assert_eq!(parsed.timestamp_ns, 123456789);
+        assert_eq!(parsed.sequence, 7);
+        assert_eq!(parsed.payload, payload);
 
         // GCSV header + rows
         let gcsv = "GYROFLOW IMU LOG\nversion,1.3\ntscale,0.000000001\ngscale,1.0\nascale,1.0\nt,gx,gy,gz,ax,ay,az\n1000000000,0.1,0.2,0.3,0,9.8,0\n1005000000,0.1,0.2,0.3,0,9.8,0\n";
         let samples = gyro::parse_gcsv_str(gcsv);
         assert_eq!(samples.len(), 2);
         assert!((samples[1].t_sec - samples[0].t_sec - 0.005).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_tui_responsive_xmonad_layouts() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let state = tui::StudioState::new(tui::TuiConfig {
+            profile: "usb-studio".into(),
+            port: 9095,
+            remote_port: 8088,
+            raw_out_dir: "./StudioCaptures/raw".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        state.log("HAL :: Cam 0 ready (RAW16+PV9S LIVE)");
+        state.log("ARCHIVE STARTED -> StudioCaptures/PV9_test.mkv");
+        {
+            let mut g = state.inner.write().unwrap();
+            g.connected = true;
+            g.status_json = serde_json::json!({
+                "tether": {"videoStreaming": true, "oledBlackout": true, "rawOffloadOnly": true},
+                "health": {"batteryPercent": 82, "powerSource": "USB", "tempC": 36.5},
+                "settings": {"videoStabilization": false, "monochromeMode": true, "torchEnabled": true, "manualIso": 800},
+                "sensors": {
+                    "headingDeg": 142.0,
+                    "pitchDeg": 1.5,
+                    "rollDeg": -0.4,
+                    "deltaAltitudeM": 0.3,
+                    "lux": 420.0,
+                    "magDeltaUt": 245.0,
+                    "magAccessorySlot": "POS_Z",
+                    "isStationary": true
+                }
+            });
+        }
+
+        let sizes = [
+            ("ultrawide", 180u16, 45u16),
+            ("standard", 104, 32),
+            ("xmonad_right_tall", 72, 36),
+            ("xmonad_narrow_stack", 52, 28),
+            ("xmonad_short_split", 120, 16),
+            ("tiny_guard", 30, 8),
+        ];
+
+        for (name, w, h) in sizes {
+            let backend = TestBackend::new(w, h);
+            let mut term = Terminal::new(backend).unwrap();
+            term.draw(|f| tui::draw_ui(f, &state, 4, 0))
+                .unwrap_or_else(|e| panic!("{name} ({w}x{h}) draw failed: {e}"));
+            let buf = term.backend().buffer();
+            let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+            assert!(
+                text.contains("AOP-09"),
+                "{name} ({w}x{h}): missing AOP-09 badge in rendered buffer"
+            );
+        }
+    }
+
+    #[test]
+    fn test_pv9s_tcp_slow_large_lri_packet() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = ln.local_addr().unwrap();
+
+        let payload = [0x4Cu8, 0x45, 0x4C, 0x52, 0xAA, 0x55, 0x11, 0x22].repeat(64 * 1024); // 512 KB
+        let expected = payload.clone();
+
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = ln.accept().unwrap();
+            // Let client hit one clean IdleTimeout first (>40ms)
+            std::thread::sleep(Duration::from_millis(80));
+
+            let mut hdr = [0u8; pv9s::PV9S_HEADER_SIZE];
+            hdr[0..4].copy_from_slice(pv9s::PV9S_MAGIC);
+            hdr[4] = pv9s::PV9S_VERSION;
+            hdr[5] = pv9s::TYPE_LIGHT_LRI;
+            hdr[8..16].copy_from_slice(&123456789u64.to_be_bytes());
+            hdr[16..20].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+            hdr[20..24].copy_from_slice(&7u32.to_be_bytes());
+            s.write_all(&hdr).unwrap();
+
+            // Drip payload across 4 chunks spanning >100ms (> 40ms idle timeout!)
+            for chunk in payload.chunks(payload.len() / 4) {
+                std::thread::sleep(Duration::from_millis(30));
+                s.write_all(chunk).unwrap();
+            }
+            s.flush().unwrap();
+        });
+
+        let mut cli = TcpStream::connect(addr).unwrap();
+        // 1. Clean idle timeout when 0 bytes arrive
+        match pv9s::read_pv9s_packet_tcp(&mut cli, Duration::from_millis(40)) {
+            Err(pv9s::ReadPacketError::IdleTimeout) => {}
+            other => panic!("Expected IdleTimeout, got {:?}", other),
+        }
+
+        // 2. Slow multi-chunk LRI packet must succeed intact
+        let pkt = loop {
+            match pv9s::read_pv9s_packet_tcp(&mut cli, Duration::from_millis(40)) {
+                Ok(p) => break p,
+                Err(pv9s::ReadPacketError::IdleTimeout) => continue,
+                Err(e) => panic!("Slow LRI packet failed: {e}"),
+            }
+        };
+        assert_eq!(pkt.ptype, pv9s::TYPE_LIGHT_LRI);
+        assert_eq!(pkt.payload, expected);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn test_remote_proxy_watch_toggle_rec_and_forwarding() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::Arc;
+
+        // Mock upstream phone HTTP server returning JSON on /api/status
+        let mock_ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mock_port = mock_ln.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = mock_ln.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let body = r#"{"ok":true,"mock":"nokia9"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        // Pick a free port for the remote proxy
+        let proxy_port = {
+            let tmp = TcpListener::bind("127.0.0.1:0").unwrap();
+            tmp.local_addr().unwrap().port()
+        };
+        let handle = pv9s::start_remote_proxy(
+            proxy_port,
+            "127.0.0.1".into(),
+            mock_port,
+            Arc::new(|_| {}),
+            Arc::new(|| (true, "CLIP PV9_test.mkv".into())),
+        )
+        .unwrap();
+
+        // 1. Verify /watch/toggle-rec is intercepted locally
+        let mut s1 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        s1.write_all(b"GET /watch/toggle-rec HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut r1 = String::new();
+        s1.read_to_string(&mut r1).unwrap();
+        assert!(r1.contains("REC STARTED | CLIP PV9_test.mkv"), "Unexpected watch response: {r1}");
+
+        // 2. Verify /api/status is proxied to upstream phone & parsed by our pure-std http_json
+        let val = pv9s::http_json("127.0.0.1", proxy_port, "GET", "/api/status", None).unwrap();
+        assert_eq!(val["mock"], "nokia9");
+
+        handle.shutdown();
     }
 }

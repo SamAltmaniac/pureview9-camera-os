@@ -54,12 +54,12 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
                                        ▼                  ▼
                        ┌───────────────────────────────────────────────┐
                        │     NixOS Host + NVIDIA RTX 2000 (XMonad)     │
-                       │  • pureview-tui (Bubble Tea sci-fi deck)      │
-                       │  • mpv NVDEC monitor + pureview-live-stab-gpu │
+                       │  • pureview-tui (Rust Ratatui sci-fi deck)    │
+                       │  • mpv NVDEC monitor + pureview-live-stab     │
                        │  • Zero-reencode .mkv + 200 Hz Gyroflow .gcsv │
-                       │  • pureview-stabilize (Gyroflow / vidstab)    │
+                       │  • pureview-stabilize (Rust+wgpu 200Hz gyro)  │
                        │  • pureview-lri-unpack -> 5× DNG + cal.json   │
-                       │  • pureview-lri-3d-gpu -> .ply + L-RGB fusion │
+                       │  • pureview-lri-3d -> .ply + L-RGB (Vulkan)   │
                        │  • LAN Reverse Proxy (:8088)                  │
                        └───────────────────────┬───────────────────────┘
                                                │ LAN HTTP (:8088)

@@ -1,5 +1,8 @@
 use crate::dng::CalibrationDoc;
 use crate::gpu::{GpuFrameWarper, WgpuContext};
+use crate::pv9s::{
+    read_pv9s_packet, TYPE_GYRO_BATCH, TYPE_META_JSON, TYPE_VIDEO_CONFIG, TYPE_VIDEO_FRAME,
+};
 use crate::stereo3d::{mat3_inv, mat3_mul};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -25,12 +28,6 @@ pub const DEFAULT_FY: f64 = 3277.072021484375;
 pub const DEFAULT_CX: f64 = 2016.54736328125;
 pub const DEFAULT_CY: f64 = 1478.5386962890625;
 pub const DEFAULT_READOUT_MS: f64 = 14.5;
-
-pub const PV9S_MAGIC: &[u8; 4] = b"PV9S";
-pub const TYPE_VIDEO_CONFIG: u8 = 1;
-pub const TYPE_VIDEO_FRAME: u8 = 2;
-pub const TYPE_GYRO_BATCH: u8 = 4;
-pub const TYPE_META_JSON: u8 = 5;
 
 // ── Quaternion Math ──────────────────────────────────────────────────────────
 
@@ -1075,23 +1072,6 @@ pub fn stabilize_clip(clip_path: &Path, out_path: Option<&Path>, opts: &Stabiliz
 
 // ── Real-Time Live PV9S Gyro Stabilizer (`pureview-live-stab`) ───────────────
 
-pub fn read_pv9s_packet<R: Read>(r: &mut R) -> Result<(u8, u16, i64, Vec<u8>)> {
-    let mut hdr = [0u8; 22];
-    r.read_exact(&mut hdr)?;
-    if &hdr[0..4] != PV9S_MAGIC {
-        bail!("Invalid PV9S magic: {:?}", &hdr[0..4]);
-    }
-    let ptype = hdr[5];
-    let flags = u16::from_be_bytes([hdr[6], hdr[7]]);
-    let ts_ns = i64::from_be_bytes(hdr[10..18].try_into().unwrap());
-    let plen = u32::from_be_bytes(hdr[18..22].try_into().unwrap()) as usize;
-    let mut payload = vec![0u8; plen];
-    if plen > 0 {
-        r.read_exact(&mut payload)?;
-    }
-    Ok((ptype, flags, ts_ns, payload))
-}
-
 pub struct LiveStabOpts {
     pub host: String,
     pub port: u16,
@@ -1255,29 +1235,29 @@ pub fn run_live_stabilizer(opts: &LiveStabOpts) -> Result<()> {
     let reader_handle = thread::spawn(move || {
         while !stop_r.load(Ordering::Relaxed) {
             match read_pv9s_packet(&mut sock) {
-                Ok((ptype, _flags, ts_ns, payload)) => match ptype {
+                Ok(pkt) => match pkt.ptype {
                     TYPE_GYRO_BATCH => {
-                        let txt = String::from_utf8_lossy(&payload);
+                        let txt = String::from_utf8_lossy(&pkt.payload);
                         if let Ok(mut s) = stab_r.lock() {
                             s.ingest_batch_csv(&txt);
                         }
                     }
                     TYPE_VIDEO_CONFIG | TYPE_VIDEO_FRAME => {
-                        if ptype == TYPE_VIDEO_FRAME {
+                        if pkt.ptype == TYPE_VIDEO_FRAME {
                             if let Ok(mut q) = tsq_r.lock() {
                                 if q.len() >= 128 {
                                     q.pop_front();
                                 }
-                                q.push_back(ts_ns);
+                                q.push_back(pkt.timestamp_ns as i64);
                             }
                         }
-                        if dec_stdin.write_all(&payload).is_err() {
+                        if dec_stdin.write_all(&pkt.payload).is_err() {
                             break;
                         }
                         let _ = dec_stdin.flush();
                     }
                     TYPE_META_JSON => {
-                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&payload) {
+                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&pkt.payload) {
                             if v.get("width").is_some() {
                                 println!(
                                     "[i] Phone stream meta: {} {}x{}@{}",

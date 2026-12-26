@@ -1,7 +1,7 @@
 # PureView 9 Camera OS (`AOP_sprout` / `beholder`) — Master Roadmap & Hardware/Software Plan
 
 > **Vision:** Transform an end-of-life **Nokia 9 PureView** (5× 12MP ZEISS Sony IMX386 — 3× true monochrome + 2× RGB + Light Lux Capacitor ASIC + Snapdragon 845) into a modular **computational cinema & light-field camera** that operates in **two seamless modes**:
-> 1. **Tethered Studio Sensor-Head** — USB-C 3.1 / 5 GHz Wi-Fi streaming straight into a **NixOS + NVIDIA RTX 2000** workstation (Bubble Tea sci-fi telemetry deck, NVDEC monitor, v4l2loopback webcam, zero-phone-storage RAW/LRI/MKV capture, Apple Watch & iPhone remote).
+> 1. **Tethered Studio Sensor-Head** — USB-C 3.1 / 5 GHz Wi-Fi streaming straight into a **NixOS + NVIDIA RTX 2000** workstation (Rust Ratatui sci-fi telemetry deck, NVDEC monitor, v4l2loopback webcam, zero-phone-storage RAW/LRI/MKV capture, Apple Watch & iPhone remote).
 > 2. **Untethered Field Cinema Rig** — A **3D-printed modular camera cage** with passive/active rear cooling, USB-C PD power-bank/NP-F battery grip, cold-shoe lighting, and a **direct USB-C NVMe SSD** for high-bitrate `.mkv` + `.lri` + multi-sensor raw video capture processed later on the RTX 2000.
 
 ---
@@ -13,11 +13,11 @@
   - Discovered real runtime keys: `CaptureRequest.Key(co.light.stacked_capture_state)`, `CaptureResult.Key(co.light.stacked_capture_total_size)`, `com.qti.chi.multicamerasensorconfig.sensorsyncmodeconfig` (`byte[8]`), `org.codeaurora.qcamera3.sensor_meta_data.EEPROMInformation` (`13 KB`).
   - Confirmed 5-camera capture flow: `com.hmdglobal.camera2` (`/system/app`) writes transient 80–120 MB `.lri` containers to `/sdcard/DCIM/Camera/IMG_*.lri`, submits to `co.light.lightprocessingservice` & `com.hmdglobal.camera2.lmediaprocessing`, and deletes the `.lri` ~9.3s later (`Delete LRI true`).
 - **Stage-1 Locked-Bootloader Appliance (`tools/appliance/`):** Non-destructive user-0 debloat (~45 GMS/telephony/Evenwell packages stripped while strictly protecting `com.hmdglobal.camera2*`, `co.light.*`, PureDisplay), Wi-Fi/BT radio lockdown, and `au.pureview.appliance` set as default `HOME` launcher.
-- **Tethered Streaming & Control (`app/` + `tools/tui/` + `tools/companion/`):**
+- **Tethered Streaming & Control (`app/` + `tools/pureview-lab/` + `tools/companion/`):**
   - `PV9S` v1 binary protocol (`:9095`) with two-tier lossless priority queue (`RAW_DNG`, `LIGHT_LRI`, `GYRO_BATCH`, `META_JSON` never dropped) + adaptive congestion bitrate control for Wi-Fi.
   - Wired profiles (`usb-studio` 4K30 100 Mbps HEVC, `usb-1080p60` 80 Mbps) & wireless profiles (`wifi-5g` 28 Mbps adaptive, `wifi-safe` 10 Mbps adaptive).
   - Live verified on Nokia 9 → NixOS RTX 2000: 4K30 99 Mbps HEVC (`1% CPU`, `25°C` host), zero-reencode `.mkv` + Gyroflow `.gcsv`, 23.2 MB RAM-offloaded RAW16 `.dng`, pure-black OLED blackout.
-  - Charmbracelet Bubble Tea + Lip Gloss sci-fi telemetry deck (`pureview-tui`), responsive for XMonad tiling splits, with decoupled keyframe-aligned recording (`R`, `--auto-record`), Web UI launcher (`W`), and `5-CAM` launcher (`L`).
+  - Native Rust Ratatui + Crossterm sci-fi telemetry deck (`pureview-tui` / `pureview-lab tui`), responsive for XMonad tiling splits, with decoupled keyframe-aligned recording (`R`, `--auto-record`), Web UI launcher (`W`), and `5-CAM` launcher (`L`).
   - Apple Watch Shortcuts (`/watch/toggle-rec`, `/watch/shutter`, `/watch/status`, `/watch/blackout`) and mobile iPhone remote (`/remote`) bridged over LAN (`--remote-port 8088`).
   - Zero-RAM `.lri` live interceptor (`HybridLightPipeline.kt` → `TYPE_LIGHT_LRI = 6`), `pureview-lri-inspect`, and `pureview-lri-unpack` (verified on real 72.60 MB Nokia 9 `.lri`: 5× 16-bit Adobe DNG 1.4, `contact_sheet.png` with real 25.80 mm 2D lens baseline plot, `calibration.json`, `raw_stack.npz`).
   - Full 9-sensor 3D-scanner hub (`RigSensorHub.kt`: 9-DOF IMU, hardware `stationary_detect` tripod lock, `bosch_bmp285` barometer `ΔALT`, `cm36686` Lux + wave-to-shoot, `bosch_bmm150` 3D Hall-effect magnetic trigger & 6-slot clip-on filter ID, automatic `.pose.json` sidecars).
@@ -183,7 +183,7 @@ Parametric CAD (`pureview9_cage.scad`), hardware BOM & print/assembly plan (`BUI
 ## 6. Current Execution Order (See [`CHECKPOINT_PRE_RUST_PORT.md`](CHECKPOINT_PRE_RUST_PORT.md))
 
 1. **Completed & Verified on Hardware:** 5-camera `.lri` live capture (`pureview-tui` → `L`), `pureview-lri-unpack`, `pureview-lri-3d` (guided depth `240.8 mm` vs `270 mm` AF + black-level-exact L-RGB fusion), `RigSensorHub` 9-sensor `.pose.json`, 3-tier video stabilization, and 7 unified recording presets.
-2. **Completed on `feat/rust-wgpu-lab` (Full Parity Reached):** Ported all 5 host tools (`inspect`, `unpack`, `3d`, `stabilize` with built-in single-pass 200 Hz `.gcsv` GPU warp, and `live-stab`) into a single **100% free native Rust + `wgpu` (Vulkan Compute) + `rayon`** binary (`tools/pureview-lab/`, Nix-packaged via `rustPlatform.buildRustPackage` with zero unfree dependencies). Ready for real RTX 2000 Ada Vulkan test & merge to `main`.
+2. **Completed on `feat/rust-wgpu-lab` (Full 6-Tool Parity Reached):** Ported `tui` (native Rust `ratatui` + `crossterm` cyberpunk deck with pure-std Watch/iPhone LAN reverse proxy & shared 24-byte `PV9S` framing), `inspect`, `unpack`, `3d`, `stabilize` (built-in single-pass 200 Hz `.gcsv` Vulkan GPU warp), and `live-stab` into a **single 100% free Rust binary** (`tools/pureview-lab/`, Nix-packaged via `rustPlatform.buildRustPackage` — zero Go, zero PyTorch, zero unfree `mdk-sdk`/Gyroflow). Ready for real RTX 2000 Ada Vulkan + TUI test & merge to `main`.
 3. **Phase A Expansion (on `pureview-lab`):** Multi-station 3D scanner merger (`merge-scans`), 3-mono super-resolution, synthetic bokeh, and polarization/astro modes.
 4. **Phase C (Untethered NVMe Capture):** Verify USB-C PD + M.2 2230 NVMe hub on phone, build `NvmeStorageManager.kt` + `pureview-ingest`.
 5. **Phase D (Parametric 3D-Printed Rig):** Measure chosen NVMe dock/power bank/heatsink, export `.stl`s from `hardware/rig-openscad/pureview9_cage.scad`, print in PETG/ASA.

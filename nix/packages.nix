@@ -173,29 +173,9 @@ let
     };
   };
 
-  pureview-tui = pkgs.buildGoModule {
-    pname = "pureview-tui";
-    version = "1.0.0";
-    src = "${src}/tools/tui";
-    vendorHash = null;
-
-    nativeBuildInputs = [ makeWrapper ];
-
-    postInstall = ''
-      wrapProgram "$out/bin/pureview-tui" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv pkgs.xdg-utils ]}"
-    '';
-
-    meta = with lib; {
-      description = "AOP-09 Beholder Array — Charmbracelet Bubble Tea sci-fi telemetry deck & RTX NVDEC studio controller";
-      platforms = platforms.linux;
-      mainProgram = "pureview-tui";
-    };
-  };
-
-  # 100% Free Native Rust + wgpu (Vulkan Compute) + Rayon CPU Lab
+  # 100% Free Native Rust + wgpu (Vulkan Compute) + Ratatui + Rayon Unified Host Suite
   # Targets NVIDIA RTX 2000 Ada natively via NixOS /run/opengl-driver/lib + vulkan-loader
-  # with zero unfree dependencies (no torch-bin, no CUDA SDK, no mdk-sdk/Gyroflow compile).
+  # with zero unfree dependencies and zero Go/Python runtime bloat.
   pureview-lab = pkgs.rustPlatform.buildRustPackage {
     pname = "pureview-lab";
     version = "1.0.0";
@@ -206,12 +186,12 @@ let
 
     postInstall = ''
       wrapProgram "$out/bin/pureview-lab" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}" \
+        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv pkgs.xdg-utils ]}" \
         --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${lib.makeLibraryPath [ pkgs.vulkan-loader ]}"
     '';
 
     meta = with lib; {
-      description = "100% Free Native Rust + wgpu (Vulkan Compute) 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView";
+      description = "100% Free Native Rust + wgpu (Vulkan Compute) + Ratatui Telemetry Deck, 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView";
       platforms = platforms.linux;
       mainProgram = "pureview-lab";
     };
@@ -239,6 +219,11 @@ let
         mainProgram = pname;
       };
     };
+
+  pureview-tui = mkLabWrapper
+    "pureview-tui"
+    "tui"
+    "AOP-09 Beholder Array — Native Rust Ratatui cyberpunk sci-fi telemetry deck & RTX NVDEC studio controller";
 
   pureview-lri-inspect = mkLabWrapper
     "pureview-lri-inspect"
@@ -284,7 +269,7 @@ let
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete 100% free host toolkit (Rust+wgpu 3D/L-RGB/Gyro Lab, Bubble Tea sci-fi TUI, PV9S studio receiver, ADB/fastboot, recon, provisioning, rollback) for Nokia 9 PureView";
+      description = "Complete 100% free unified Rust+wgpu+Ratatui host toolkit (Cyberpunk TUI, 3D/L-RGB/Gyro Lab, PV9S receiver, ADB/fastboot, recon, provisioning, rollback) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
