@@ -296,15 +296,16 @@ func (s *StudioState) Start(ctx context.Context) {
 		s.sinks.StartRecording()
 	}
 
-	if s.cfg.preset != "" {
-		go s.ApplyRecordingPreset(s.cfg.preset)
-	} else if s.cfg.eis {
-		go s.patchSetting(map[string]any{"videoStabilization": true}, "IN-CAM EIS ON")
-	}
-
-	if s.streaming || s.cfg.autoRecord {
-		go s.ApplyTether(true)
-	}
+	go func() {
+		if s.cfg.preset != "" {
+			s.ApplyRecordingPreset(s.cfg.preset)
+		} else if s.cfg.eis {
+			s.patchSetting(map[string]any{"videoStabilization": true}, "IN-CAM EIS ON")
+		}
+		if s.streaming || s.cfg.autoRecord {
+			s.ApplyTether(true)
+		}
+	}()
 
 	go s.streamLoop(ctx)
 	go s.pollLoop(ctx)

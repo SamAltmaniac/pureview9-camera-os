@@ -282,7 +282,7 @@ let
       install -m 0755 tools/video/stabilize_video.py "$out/libexec/pureview-video/stabilize_video.py"
       makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-stabilize" \
         --add-flags "$out/libexec/pureview-video/stabilize_video.py" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.ffmpeg ]}"
+        --prefix PATH : "${lib.makeBinPath [ pkgs.gyroflow pkgs.ffmpeg ]}"
       runHook postInstall
     '';
 

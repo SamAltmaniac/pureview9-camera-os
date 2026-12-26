@@ -266,6 +266,8 @@ def build_vidstab_commands(
     trf_path: Path,
     *,
     shakiness: int = 7,
+    accuracy: int = 9,
+    stepsize: int = 12,
     smoothing: int = 18,
     max_zoom: int = 10,
     encoder_args: list[str] | None = None,
@@ -274,14 +276,17 @@ def build_vidstab_commands(
     if encoder_args is None:
         _, encoder_args = detect_preferred_video_encoder()
 
+    hwdec_args = ["-hwaccel", "cuda"] if Path("/dev/nvidia0").exists() else []
+
     pass1 = [
         ffmpeg,
         "-hide_banner",
         "-y",
+        *hwdec_args,
         "-i",
         str(clip_path),
         "-vf",
-        f"vidstabdetect=shakiness={shakiness}:accuracy=15:result={trf_path}",
+        f"vidstabdetect=shakiness={shakiness}:accuracy={accuracy}:stepsize={stepsize}:result={trf_path}",
         "-f",
         "null",
         "-",
@@ -290,6 +295,7 @@ def build_vidstab_commands(
         ffmpeg,
         "-hide_banner",
         "-y",
+        *hwdec_args,
         "-i",
         str(clip_path),
         "-vf",
@@ -408,10 +414,14 @@ def main() -> int:
     if not args.clips:
         parser.error("Provide at least one clip path, or --export-lens-profile <file.json>.")
 
-    for clip in args.clips:
+    filtered_clips = [c for c in args.clips if not c.stem.endswith("_stab")]
+    if len(filtered_clips) < len(args.clips):
+        print(f"[i] Skipped {len(args.clips) - len(filtered_clips)} already-stabilized (*_stab) file(s).")
+
+    for clip in filtered_clips:
         out_target = None
         if args.out is not None:
-            if len(args.clips) == 1 and args.out.suffix:
+            if len(filtered_clips) == 1 and args.out.suffix:
                 out_target = args.out
             else:
                 args.out.mkdir(parents=True, exist_ok=True)
@@ -420,7 +430,7 @@ def main() -> int:
             clip,
             out_target,
             engine=args.engine,
-            gcsv_path=args.gcsv if len(args.clips) == 1 else None,
+            gcsv_path=args.gcsv if len(filtered_clips) == 1 else None,
             calibration_json=args.calibration,
             smoothness=args.smoothness,
             vidstab_smoothing=args.vidstab_smoothing,

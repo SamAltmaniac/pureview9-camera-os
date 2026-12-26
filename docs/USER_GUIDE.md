@@ -25,7 +25,7 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
 | **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
 | **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` | ✅ | ✅ | 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` | Verified on HW |
-| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` / `pureview-lri-3d-gpu` (`.#gpu-lab`) | ✅ | ✅ | RTX CUDA 2D plane-sweep stereo, `.ply` 3D cloud, L-RGB fusion | Built & Tested |
+| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` / `pureview-lri-3d-gpu` (`.#gpu-lab`) | ✅ | ✅ | RTX CUDA / CPU 2D plane-sweep stereo, `.ply` 3D cloud, L-RGB fusion | Verified on HW |
 | **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
 | **iPhone / Apple Watch / Web Remotes** | `:8080` bridged on `:8088` (`/`, `/remote`, `/watch/*`) | ✅ | ✅ | LAN HTTP + Shortcuts + Portrait iOS UI | Verified on HW |
 | **Bluetooth HID Remote Shutter** | `BluetoothShutterController` | ✅ | ✅ | Any BT clicker (cross-key debounced) | Verified on HW |
