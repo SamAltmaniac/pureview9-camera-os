@@ -46,30 +46,63 @@ Every captured `.lri` (`LELR` protobuf container) holds **all 5 simultaneous 10-
 
 ## 3. Phase B — Multi-Sensor "Video `.lri`" & Rooted ASIC Exploration (Stage 2)
 
-### Hardware Signal-Path Reality
+### 3.1 Verified Light ASIC Hardware & Firmware Findings (Binary Analysis Complete)
+Direct inspection of the Nokia 9 PureView (`AOP_sprout` / `Beholder`) Linux kernel device tree (`arch/arm64/boot/dts/fih/AOP/sdm845-light-camera.dtsi`, `asic-flash_aop-evb.dtsi`), `fl5_i2c.json`, the Light ASIC firmware (`vendor/etc/asic_fw_fl5.bin`), Qualcomm CamX CHI override (`vendor/lib64/hw/com.qti.chi.override.so`), `com.qti.sensormodule.lightimx386.bin`, and `/vendor/bin/lcc` establishes the exact ground truth:
+
 ```text
-[5× Sony IMX386] ──(5× MIPI CSI-2)──► [Light Lux Capacitor ASIC] ──(MIPI CSI-2)──► [Snapdragon 845 Spectra 280] ──► [USB 3.1 (5 Gbps)]
+[5× Sony IMX386 (A1–A5) + 5× LC898214 VCM + ToF(0x29) + Flash(0x63) + Gyro(0x68) + INA231(0x40)]
+        │ (5× MIPI CSI-2 RX + internal I2C + SyncIO)
+        ▼
+[Light Lux Capacitor ASIC — ARM Cortex-R4 FreeRTOS ("AsicFwS2" / "libra")]
+   • Onboard LPDDR frame buffer, MIPI2AXI, AXI2MIPI, IDI MUX, SyncIO
+   • Control: I2C i2c-5 @ 0x10 (1 MHz) + IRQ (tlmm 128) + UART (qupv3_se12)
+   • Firmware storage: External JEDEC SPI NOR flash (m25p80 / /dev/mtd0, offset 0x70000)
+     – 478 KB unencrypted plaintext ARM Cortex-R4 binary (0x00001234 header + SHA-256 hash;
+       no RSA/ECDSA signature block in header; flashed via update_asic_fw.sh + mtd_debug)
+        │
+        ├──► CSIPHY1 (csiphy-sd-index = <1>)  ──┐
+        └──► CSIPHY0 (csiphy1-sd-index = <0>) ──┼──► [Snapdragon 845 Spectra 280 Dual RDI / ISP] ──► [USB 3.1 (5 Gbps)]
+                                                │     (CamX UsecaseLightRaw: LightRawLri0 + LightRawLri1)
 ```
-All 5 sensors connect through the Light ASIC (running RTOS firmware loaded by the kernel). Full 12 MP × 5 × 10-bit @ 30fps (~2.25 GB/s) exceeds MIPI/USB bandwidth, **but 2×2 binned (`2016×1508`) or 1080p multi-sensor modes fit cleanly within USB 3.1 (300–400 MB/s) and Venus 4K HEVC**:
 
-| Multi-Sensor Video Mode | Sensors | Per-Sensor Res | Raw 10-bit @ 24fps | Tiled 4K HEVC? |
-|---|---|---|---|---|
-| **5-Cam Light-Field / Volumetric Video** | 5 (3M + 2C) | 1080p / binned | ~180–240 MB/s | Yes (3×2 mosaic) |
-| **Stereoscopic 3D / Spatial Video** | 2× RGB or 2× Mono | 1080p / 2K | ~120 MB/s | Yes (`3840×1080` SBS) |
-| **Hardware L-RGB Night Cinema** | 1× Mono + 1× RGB | 1080p / 2K | ~120 MB/s | Yes (2×1 tile) |
-| **Zero-Ghosting Dual-EV HDR Video** | 2× Mono (`0` / `-3 EV`) | 1080p30 | ~150 MB/s | Yes (2×1 tile) |
-| **Native Monochrome 4K Cinema** | 1× Mono IMX386 | 4K30 (`3840×2160`) | ~310 MB/s | Yes (100 Mbps HEVC) |
+#### Answer: Does the Light ASIC firmware already support live multi-sensor video?
+1. **Live continuous preview/video (`AsicFwS2/src/usecase_preview.cpp`) — NO (explicitly blocked in stock firmware):**
+   - `asic_fw_fl5.bin` contains **only two** capture usecases: `usecase_preview.cpp` and `usecase_hires.cpp`.
+   - `usecase_preview.cpp` has a hardcoded guard: **`"Number of preview cameras > 1 not supported"`**.
+   - In preview/video mode, the ASIC routes **one** sensor through its internal **IDI MUX** (`Will use IDI MUX for preview camera channel %d to MIPI RX channel %d`) straight to Snapdragon 845, and disables stereo disparity AF (`Not using disparity target_hc of %d for video`).
+2. **Synchronized multi-sensor RAW bursts ("burst-video" `.lri`) (`AsicFwS2/src/usecase_hires.cpp`) — YES (built into stock firmware & CamX CHI):**
+   - `usecase_hires.cpp` triggers 2–5 sensors in lockstep via `SyncIO` into onboard LPDDR, generates `ltpb.LightHeader` on-ASIC, and drains RAW10 + header over **both CSI-2 PHYs (`LightRawLri0` + `LightRawLri1`)** using MIPI Virtual Channels (`Tx virtual channel %u`).
+   - Supports multi-frame synchronized bursts via `co.light.burst_count`, `co.light.burst_fps`, `co.light.burst_capture_offset`, and `co.light.stacked_capture_num_transfers` (`Setting burst frame time to %f`, `Allocating burst memory`), bounded per burst by the ASIC's LPDDR heap (`Invalid burst request, not enough capture memory`).
+   - `com.qti.sensormodule.lightimx386.bin` already defines sensor modes for `4032×3016`, `4032×2268`, **`1920×1080`**, and **`1280×720`** — if `usecase_hires` accepts 1080p/720p binned frames, LPDDR holds 4×–9× more frames per burst and dual-CSI drains fast enough for short synchronized multi-sensor RAW clips.
+   - Factory CLI **`/vendor/bin/lcc`** is already on-device (supports Camera3 HAL workflows `-f`, `-S`, `-R`, `-F`, `-e`, `-g`, raw I2C passthrough `-p`, and direct `/sdcard/DCIM/Camera/RDI_*.lri` output via `persist.vendor.camera.enableLightRawCaptureWithLcc=TRUE`).
+   - `disparityfocus.cpp` also already demonstrates capturing a **second aux sensor synchronized to live preview** via `SyncIO` + `MIPI2AXI` without stopping the live preview stream.
+3. **True continuous multi-sensor video (Custom/Patched ASIC Firmware) — Physically feasible on the silicon:**
+   - The `> 1 preview camera` limit is purely a firmware check: `hal_axi2mipi.cpp` already implements continuous-frame TX (`hal_axi2mipi_set_frame_mode(..., axi2mipi_cont_frame_t)`) across **two independent 4-lane CSI-2 PHYs** with MIPI Virtual Channels.
+   - Because the SPI NOR flash is switchable to the Snapdragon via `/sys/devices/platform/soc/soc:spi_switch/control/mode` (`qcom` ↔ `asic`) and flashed with `mtd_debug`, a bad ASIC firmware experiment is recoverable from the Snapdragon side.
 
-### Investigation & Root Unlock Path (`rom/stage2-aosp-privapp/`)
+### 3.2 Target Multi-Sensor Video Modes & Bandwidth Budget
+Full 12 MP × 5 × 10-bit @ 30fps (~2.25 GB/s) exceeds MIPI/USB bandwidth, **but 2×2 binned (`2016×1508`) or 1080p multi-sensor modes fit cleanly within dual-CSIPHY + USB 3.1 (300–400 MB/s) + Venus 4K HEVC**:
+
+| Multi-Sensor Video Mode | Sensors | Per-Sensor Res | Raw 10-bit @ 24fps | Tiled 4K HEVC? | Path |
+|---|---|---|---|---|---|
+| **5-Cam Burst-Video `.lri`** | 5 (3M + 2C) | 12 MP or binned 1080p/720p | Burst-rate (LPDDR-bound) | Offline RTX 2000 | Stock ASIC FW (`usecase_hires` + `lcc` / CHI) |
+| **Live Preview + Synced Aux** | 1 RGB + 1 Mono | 4K/1080p + aux | ~120–150 MB/s | Yes | Stock ASIC FW (`disparityfocus` pattern) |
+| **Stereoscopic 3D / L-RGB Cinema** | 2× RGB or 1M + 1C | 1080p / 2K | ~120 MB/s | Yes (`3840×1080` SBS) | Patched ASIC FW (`CSIPHY0` + `CSIPHY1`) |
+| **Zero-Ghosting Dual-EV HDR Video** | 2× Mono (`0` / `-3 EV`) | 1080p30 | ~150 MB/s | Yes (2×1 tile) | Patched ASIC FW (`CSIPHY0` + `CSIPHY1`) |
+| **5-Cam Continuous Light-Field Video** | 5 (3M + 2C) | 1080p / 720p binned | ~180–240 MB/s | Yes (3×2 mosaic) | Patched ASIC FW (dual-CSIPHY VC-mux) |
+| **Native Monochrome 4K Cinema** | 1× Mono IMX386 | 4K30 (`3840×2160`) | ~310 MB/s | Yes (100 Mbps HEVC) | Single-sensor IDI MUX select (`A3`/`A4`/`A5`) |
+
+### 3.3 Investigation & Root Unlock Path (`rom/stage2-aosp-privapp/`)
 1. **Zero-Root Pre-Check (Before Unlocking):**
-   - Pull stock APKs locally (`pureview-probe --pull-stock-camera`, git-ignored) and inspect `com.hmdglobal.camera2` & `co.light.lightprocessingservice` interfaces in `jadx` for all `co.light.*` Camera2 keys and live Bokeh/depth-preview multi-sensor modes.
-   - Audit HMD's published GPLv2 `AOP_sprout` kernel source for the Light ASIC (`lcc` / `light_asic`) I2C/SPI command table (per-sensor enable bitmasks, 2×2 binning modes, MIPI virtual-channel multiplexing, independent exposure/focus registers).
+   - Test whether `cameraserver` permits non-privileged apps to set `co.light.stacked_capture_state`, `co.light.burst_count`, `co.light.burst_fps`, and check permissions on `/vendor/bin/lcc` and `/sys/class/i2c-adapter/i2c-5/5-0010/`.
+   - Capture real `.lri` files via our live interceptor (`pureview-tui` → `L`) and inspect with `pureview-lri-inspect`.
 2. **Stage-2 Unlock & Root (Only When Ready — Preserves Stock `/vendor` & `/persist`):**
-   - **Mandatory first step:** Back up `/persist` (unique per-unit 5-lens factory optical calibration — irreplaceable!).
+   - **Mandatory first step:** Back up `/persist` (unique per-unit 5-lens factory optical calibration — irreplaceable!) AND dump `/dev/mtd0` (stock Light ASIC SPI NOR flash + factory ASIC calibration partitions `0x110000`–`0x150000`).
    - Unlock bootloader via `HCTSW Care UU4`, patch stock boot image with Magisk (`rom/stage2-aosp-privapp/STAGE2_UNLOCK_AND_ROM_GUIDE.md`).
    - Install `au.pureview.appliance` as a `/system/priv-app` Magisk module with `privapp-permissions-pureview.xml`.
-   - Explore Magisk-overlaid `/vendor/etc/camera/camxoverridesettings.txt`, custom CamX/CHI multi-VC nodes, or direct `/dev/light*` / V4L2 capture to stream tiled multi-sensor video or binned multi-sensor raw sequences straight to NVMe / RTX 2000.
+   - Test `/vendor/bin/lcc` directly: (a) select a single monochrome sensor (`A1`–`A5`) for true filterless 4K30 mono video, (b) benchmark `usecase_hires` multi-frame bursts at `1920×1080` and `1280×720`, and (c) dump raw `UsecaseLightRaw` dual-RDI streams.
    - Add battery charge-limit daemon (`acc`) to hold battery at 60–70% during multi-hour power-connected shoots.
+   - Optional deep R&D: disassemble `usecase_preview.cpp` in `asic_fw_fl5.bin` (Ghidra ARM Cortex-R4) to enable dual-CSIPHY simultaneous 2-sensor or VC-muxed 5-sensor live streaming.
 
 ---
 
@@ -125,8 +158,8 @@ All 5 sensors connect through the Light ASIC (running RTOS firmware loaded by th
     - *Expected drop:* **8–15°C cooler** steady-state SoC & battery temperatures, preventing Snapdragon 845 thermal throttling during long untethered shoots.
   - **Filament Choice:** Print the cage and heatsink mount in **PETG, ASA, or ABS** (glass transition `80–105°C`). **Do NOT use PLA** (`~55°C` softening point) anywhere near the heatsink or battery!
 
-### 5.2 Modular 3D-Printed Architecture (`hardware/rig-openscad/` — Planned)
-We can author the entire rig parametrically in **OpenSCAD** right inside this repo (and render `.stl` / `.3mf` builds cleanly via Nix `pkgs.openscad`!):
+### 5.2 Modular 3D-Printed Architecture (`hardware/rig-openscad/` — Scaffolded)
+Parametric CAD (`pureview9_cage.scad`), hardware BOM & print/assembly plan (`BUILD_PLAN.md`), and high-res concept render (`pureview9_cinema_rig_concept.jpg`) are ready in `hardware/rig-openscad/` (renderable via Nix `pkgs.openscad`):
 1. **Main Phone Cage (2-piece clamshell or slide-in with M3 heat-set brass inserts):**
    - Full cutout window around the 5-camera + ToF + flash array with a **raised bezel + magnetic/bayonet front filter mount** (accepts 52 mm / 58 mm ND filters for 180° daylight shutter, or custom 5-aperture polarization/spectral masks!).
    - Cutout for USB-C **90° short flexible ribbon cable** (keeps cable flush inside the cage silhouette).
