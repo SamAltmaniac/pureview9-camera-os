@@ -445,6 +445,68 @@ def _plane_sweep_numpy(
     return depth_map, conf
 
 
+# ── Edge-Preserving Confidence-Weighted Guided Depth Refinement ─────────────
+
+
+def _guided_filter_np(guide: np.ndarray, src: np.ndarray, radius: int = 8, eps: float = 1e-3) -> np.ndarray:
+    """O(N) He et al. edge-preserving Guided Filter using box means."""
+    win = 2 * radius + 1
+    mean_I = _box_mean_np(guide, win)
+    mean_p = _box_mean_np(src, win)
+    corr_I = _box_mean_np(guide * guide, win)
+    corr_Ip = _box_mean_np(guide * src, win)
+
+    var_I = np.maximum(corr_I - mean_I * mean_I, 0.0)
+    cov_Ip = corr_Ip - mean_I * mean_p
+    a = cov_Ip / (var_I + eps)
+    b = mean_p - a * mean_I
+
+    mean_a = _box_mean_np(a, win)
+    mean_b = _box_mean_np(b, win)
+    return (mean_a * guide + mean_b).astype(np.float32)
+
+
+def _refine_depth_guided(
+    depth_mm: np.ndarray,
+    conf: np.ndarray,
+    guide_luma: np.ndarray,
+    min_depth_mm: float,
+    max_depth_mm: float,
+) -> np.ndarray:
+    """
+    Fills textureless regions (e.g. flat black monitors/walls) in inverse-depth space via
+    multi-scale confidence-weighted normalized diffusion, then snaps edges cleanly to the
+    luminance guide using an O(N) Guided Filter while preserving high-confidence depth anchors.
+    """
+    inv_d = (1.0 / np.clip(depth_mm, min_depth_mm, max_depth_mm)).astype(np.float32)
+    # Weight strongly by squared stereo confidence so random confetti in flat regions has ~0 weight
+    w0 = np.clip((conf - 0.04) / 0.25, 0.0, 1.0) ** 2
+    w0 = w0.astype(np.float32)
+
+    # Multi-scale normalized convolution fills holes across large flat patches cleanly
+    filled = inv_d.copy()
+    w_cur = w0.copy()
+    for win in (65, 31, 15):
+        num = _box_mean_np(filled * w_cur, win)
+        den = _box_mean_np(w_cur, win)
+        valid = den > 1e-5
+        interp = np.where(valid, num / np.maximum(den, 1e-5), filled)
+        # Keep confident anchors intact, fill low-confidence holes from coarse context
+        blend = np.clip(w0 * 4.0, 0.0, 1.0)
+        filled = blend * inv_d + (1.0 - blend) * interp
+        w_cur = np.maximum(w_cur, np.where(valid, 0.15, 0.0)).astype(np.float32)
+
+    # Edge-preserving Guided Filter aligns depth transitions to real luminance edges
+    g_norm = guide_luma / max(float(np.percentile(guide_luma, 99.0)), 1e-3)
+    g_norm = np.clip(g_norm, 0.0, 1.0).astype(np.float32)
+    refined_inv = _guided_filter_np(g_norm, filled, radius=9, eps=2e-3)
+
+    # Re-anchor strongest textured stereo pixels so metric accuracy stays exact
+    anchor = np.clip((conf - 0.22) / 0.35, 0.0, 1.0).astype(np.float32)
+    final_inv = anchor * inv_d + (1.0 - anchor) * refined_inv
+    return (1.0 / np.clip(final_inv, 1.0 / max_depth_mm, 1.0 / min_depth_mm)).astype(np.float32)
+
+
 # ── Depth-Guided 5-Sensor L-RGB Computational Fusion ─────────────────────────
 
 
@@ -482,6 +544,22 @@ def _warp_image_by_depth(
     return warped, valid
 
 
+def _robust_affine_match(src: np.ndarray, ref: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Matches warped mono luminance to reference luminance preserving true black level (no grey veil)."""
+    if not np.any(mask):
+        return src
+    s_vals = src[mask]
+    r_vals = ref[mask]
+    s_lo, s_hi = float(np.percentile(s_vals, 15)), float(np.percentile(s_vals, 90))
+    r_lo, r_hi = float(np.percentile(r_vals, 15)), float(np.percentile(r_vals, 90))
+    if s_hi - s_lo < 1e-4 or r_hi - r_lo < 1e-4:
+        scale = (float(np.median(r_vals)) + 1e-5) / (float(np.median(s_vals)) + 1e-5)
+        return np.clip(src * scale, 0.0, 2.0).astype(np.float32)
+    gain = float(np.clip((r_hi - r_lo) / (s_hi - s_lo), 0.15, 6.0))
+    offset = r_lo - gain * s_lo
+    return np.clip(src * gain + offset, 0.0, 2.0).astype(np.float32)
+
+
 def compute_5cam_lrgb_fusion(
     ref_rgb: np.ndarray,
     ref_luma: np.ndarray,
@@ -489,35 +567,35 @@ def compute_5cam_lrgb_fusion(
     K_ref: np.ndarray,
     mono_sources: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     rgb_sources: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    conf_map: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Depth-warped 5-sensor L-RGB computational fusion:
-      - Luminance (L): robust median/weighted fusion of the 3 filterless monochrome sensors
-        (exposure/gain-matched to ref_luma so no exposure seam occurs) -> ultra-clean B&W master.
-      - Chroma (RGB / L): blended from both RGB sensors (A1 + warped A5), recombined with L_mono3.
+      - Luminance (L): robust occlusion- & confidence-gated fusion of the 3 filterless monochrome
+        sensors (affine black-level & gain matched to ref_luma) -> ultra-clean B&W master.
+      - Chroma (RGB / L): blended from both RGB sensors (A1 + warped A5) with shadow chroma roll-off
+        so near-black areas never amplify RGB sensor noise into a purple/grey veil.
     """
     H, W = ref_luma.shape
-    ref_med = float(np.median(ref_luma)) + 1e-5
+    conf_w = np.clip(conf_map * 3.0 + 0.15, 0.15, 1.0).astype(np.float32) if conf_map is not None else np.ones((H, W), dtype=np.float32)
 
-    # Warp and gain-match the 3 filterless monochrome sensors
+    # Warp and affine black/gain-match the 3 filterless monochrome sensors
     warped_monos: list[np.ndarray] = []
     valid_masks: list[np.ndarray] = []
     for mono_img, K_s, R_s, t_s in mono_sources:
         wm, vmask = _warp_image_by_depth(mono_img, depth_mm, K_ref, K_s, R_s, t_s)
-        if np.any(vmask):
-            scale = ref_med / (float(np.median(wm[vmask])) + 1e-5)
-            wm = wm * scale
+        wm = _robust_affine_match(wm, ref_luma, vmask)
         warped_monos.append(wm)
         valid_masks.append(vmask)
 
     if warped_monos:
-        # Robust occlusion-rejecting fusion: weight each mono view by photometric agreement with ref_luma
-        acc_luma = ref_luma * 0.35
-        acc_w = np.full((H, W), 0.35, dtype=np.float32)
+        # Robust occlusion-rejecting fusion: weight each mono view by photometric agreement & stereo confidence
+        acc_luma = ref_luma * 0.50
+        acc_w = np.full((H, W), 0.50, dtype=np.float32)
         for wm, vmask in zip(warped_monos, valid_masks):
-            diff = np.abs(wm - ref_luma) / np.maximum(ref_luma + 0.05, 0.05)
-            w_pix = np.exp(-2.5 * diff * diff) * vmask.astype(np.float32)
-            # Each filterless mono carries ~2.4x SNR weight over single RGB
+            diff = np.abs(wm - ref_luma) / np.maximum(ref_luma + 0.03, 0.03)
+            w_pix = np.exp(-6.0 * diff * diff) * vmask.astype(np.float32) * conf_w
+            # Each aligned filterless mono carries ~2.4x SNR weight over single RGB
             acc_luma += wm * (w_pix * 1.6)
             acc_w += w_pix * 1.6
         fused_mono = (acc_luma / np.maximum(acc_w, 1e-5)).astype(np.float32)
@@ -530,19 +608,21 @@ def compute_5cam_lrgb_fusion(
     for s_rgb, K_s, R_s, t_s in rgb_sources:
         wr, vmask = _warp_image_by_depth(s_rgb, depth_mm, K_ref, K_s, R_s, t_s)
         wr_luma = 0.2126 * wr[..., 0] + 0.7152 * wr[..., 1] + 0.0722 * wr[..., 2]
-        diff = np.abs(wr_luma - ref_luma) / np.maximum(ref_luma + 0.05, 0.05)
-        w_pix = (np.exp(-3.0 * diff * diff) * vmask.astype(np.float32))[..., None]
+        diff = np.abs(wr_luma - ref_luma) / np.maximum(ref_luma + 0.03, 0.03)
+        w_pix = (np.exp(-6.0 * diff * diff) * vmask.astype(np.float32) * conf_w)[..., None]
         chroma_rgb += wr * w_pix
         chroma_w += w_pix
     chroma_rgb = chroma_rgb / np.maximum(chroma_w, 1e-5)
 
-    # Recombine ultra-clean 3-mono luminance with dual-RGB chromaticity (ratio-preserving L-RGB)
+    # Recombine ultra-clean 3-mono luminance with dual-RGB chromaticity + shadow noise roll-off
     chroma_luma = np.maximum(
         0.2126 * chroma_rgb[..., 0] + 0.7152 * chroma_rgb[..., 1] + 0.0722 * chroma_rgb[..., 2],
         1e-4,
     )
-    ratio = np.clip(fused_mono / chroma_luma, 0.25, 4.0)
-    fused_lrgb = np.clip(chroma_rgb * ratio[..., None], 0.0, 2.0).astype(np.float32)
+    # Soft chroma strength rolls off in deep near-zero shadows to prevent purple/grey chroma haze
+    sat_gate = np.clip(chroma_luma / (chroma_luma + 0.012), 0.0, 1.0)[..., None]
+    norm_chroma = sat_gate * (chroma_rgb / chroma_luma[..., None]) + (1.0 - sat_gate) * 1.0
+    fused_lrgb = np.clip(norm_chroma * fused_mono[..., None], 0.0, 2.0).astype(np.float32)
     return fused_lrgb, fused_mono
 
 
@@ -801,13 +881,14 @@ def run_lri_3d_pipeline(
 
     t0 = time.monotonic()
     if backend in ("cuda", "torch-cpu"):
-        depth_s, conf_s = _plane_sweep_torch(ref_luma_s, src_imgs_s, K_ref_s, src_geom_s, depths_mm, window, backend)
+        depth_raw_s, conf_s = _plane_sweep_torch(ref_luma_s, src_imgs_s, K_ref_s, src_geom_s, depths_mm, window, backend)
     else:
-        depth_s, conf_s = _plane_sweep_numpy(ref_luma_s, src_imgs_s, K_ref_s, src_geom_s, depths_mm, window)
+        depth_raw_s, conf_s = _plane_sweep_numpy(ref_luma_s, src_imgs_s, K_ref_s, src_geom_s, depths_mm, window)
+    depth_s = _refine_depth_guided(depth_raw_s, conf_s, ref_luma_s, min_depth_mm, max_depth_mm)
     t_stereo = time.monotonic() - t0
-    print(f"  [+] 5-camera plane-sweep stereo ({sw}x{sh} x {planes} planes, src={src_ids}) done in {t_stereo:.2f}s")
+    print(f"  [+] 5-camera plane-sweep + guided edge refinement ({sw}x{sh} x {planes} planes, src={src_ids}) done in {t_stereo:.2f}s")
 
-    # 3. Upsample metric depth & confidence to half-res (2016x1508) for 5-sensor L-RGB fusion
+    # 3. Upsample refined metric depth & confidence to half-res (2016x1508) for 5-sensor L-RGB fusion
     depth_half = _resize_f32(depth_s, h_half, w_half)
     conf_half = _resize_f32(conf_s, h_half, w_half)
 
@@ -829,7 +910,13 @@ def run_lri_3d_pipeline(
 
     t1 = time.monotonic()
     fused_lrgb, fused_mono = compute_5cam_lrgb_fusion(
-        ref_srgb_half, ref_p["luma_half"], depth_half, ref_p["K_half"], mono_sources, rgb_sources
+        ref_srgb_half,
+        ref_p["luma_half"],
+        depth_half,
+        ref_p["K_half"],
+        mono_sources,
+        rgb_sources,
+        conf_map=conf_half,
     )
     t_fuse = time.monotonic() - t1
     print(f"  [+] 5-sensor L-RGB + 3-mono fusion ({w_half}x{h_half}) done in {t_fuse:.2f}s")
