@@ -1,0 +1,323 @@
+# PureView 9 Camera OS — Complete User Guide
+
+This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pureview.appliance` + NixOS RTX Studio toolchain), how all components fit together, and step-by-step instructions for every workflow—from studio video streaming and 5-camera RAW `.lri` extraction to 3D scanning, Hall-effect magnetic rig triggers, and Apple Watch / iPhone remote control.
+
+> **Related Docs:**
+> - [`HARDWARE_AND_FIRMWARE_DISCOVERIES.md`](HARDWARE_AND_FIRMWARE_DISCOVERIES.md) — Empirical reverse-engineering reference (Light ASIC firmware, exact 5-lens 3D geometry, Camera2 vendor tags, and hardware sensor inventory).
+> - [`ROADMAP_AND_ARCHITECTURE.md`](ROADMAP_AND_ARCHITECTURE.md) — Master engineering roadmap (RTX 2000 GPU lab, untethered NVMe capture, Stage-2 root).
+> - [`../hardware/rig-openscad/BUILD_PLAN.md`](../hardware/rig-openscad/BUILD_PLAN.md) — 3D-printed cooled cinema cage BOM, OpenSCAD CAD, and print settings.
+> - [`../rom/stage2-aosp-privapp/STAGE2_UNLOCK_AND_ROM_GUIDE.md`](../rom/stage2-aosp-privapp/STAGE2_UNLOCK_AND_ROM_GUIDE.md) — Optional Stage-2 bootloader unlock, `/persist` backup, and Magisk `priv-app` guide.
+
+---
+
+## 1. System Architecture at a Glance
+
+```text
+                       ┌───────────────────────────────────────────────┐
+                       │     Nokia 9 PureView (AOP_sprout, Android 10) │
+                       │  • HOME launcher: au.pureview.appliance       │
+                       │  • 5× 12MP ZEISS IMX386 + Light ASIC          │
+                       │  • RigSensorHub (9-DOF IMU, BMM150 3D Hall,   │
+                       │    BMP285 Barometer, CM36686 Lux/Proximity)   │
+                       │  • PV9S Binary Server (:9095) + HTTP (:8080)  │
+                       │  • Live 5-Cam .lri Interceptor (0B left)      │
+                       └───────────────┬──────────────────┬────────────┘
+                                       │                  │
+                      USB-C 3.1 (adb forward)      5 GHz Wi-Fi LAN
+                     100 Mbps HEVC + RAW + LRI    28 Mbps Adaptive HEVC
+                                       │                  │
+                                       ▼                  ▼
+                       ┌───────────────────────────────────────────────┐
+                       │     NixOS Host + NVIDIA RTX 2000 (XMonad)     │
+                       │  • pureview-tui (Bubble Tea sci-fi deck)      │
+                       │  • mpv NVDEC live monitor (~1% CPU)           │
+                       │  • Zero-reencode .mkv + 200 Hz Gyroflow .gcsv │
+                       │  • RAW16 .dng + 5-Cam .lri + .pose.json       │
+                       │  • pureview-lri-unpack -> 5× DNG + Contact    │
+                       │  • LAN Reverse Proxy (:8088)                  │
+                       └───────────────────────┬───────────────────────┘
+                                               │ LAN HTTP (:8088)
+                                ┌──────────────┴──────────────┐
+                                ▼                             ▼
+                       [iPhone / Android]               [Apple Watch]
+                         /remote (UI)                 /watch + Shortcuts
+```
+
+---
+
+## 2. First-Time Setup (NixOS + Locked Nokia 9 PureView)
+
+Everything in **Stage 1** works on a **locked bootloader** running stock Android 10 (`00WW_5_25Y`) and is **100% non-destructive and reversible**.
+
+### 2.1 NixOS Host Setup
+Option A — **Declarative system module** (recommended: installs udev rules for FIH/Nokia/HMD/Qualcomm, `pureview9-tools`, and optional `v4l2loopback` virtual webcam):
+```nix
+# In your NixOS flake configuration:
+hardware.pureview9 = {
+  enable = true;
+  users = [ "youruser" ];
+  virtualWebcam.enable = true; # optional: exposes /dev/video10
+};
+networking.firewall.allowedTCPPorts = [ 8088 ]; # for iPhone / Apple Watch remote bridge
+```
+
+Option B — **Ad-hoc dev shell** (no system rebuild needed):
+```bash
+cd ~/src/pureview9-camera-os
+git pull
+nix develop
+```
+If port `8088` is not permanently opened in NixOS, temporarily allow it after boot:
+```bash
+sudo iptables -I nixos-fw -p tcp --dport 8088 -j ACCEPT
+```
+
+### 2.2 Connect the Phone Over ADB
+1. On the phone: **Settings → About phone → tap Build number 7×**, then **Settings → System → Developer options → enable USB debugging**.
+2. Plug in via a USB-C 3.0/3.1 data cable, unlock the phone, and verify:
+   ```bash
+   adb devices
+   # Expected: AOPGA1I940301477    device
+   ```
+   > **Important:** Never run `sudo adb` — running the ADB daemon as `root` uses root's RSA keys and causes `unauthorized` errors for your normal user shell.
+
+### 2.3 Build & Install the Camera Appliance APK
+```bash
+nix develop .#android-build -c gradle assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+### 2.4 Provision the Phone as a Dedicated Camera Appliance (Stage 1)
+Preview first, then apply:
+```bash
+nix run .#pureview-provision -- --dry-run
+nix run .#pureview-provision -- --apply
+```
+What `--apply` does (all user-0, non-destructive):
+- Installs `app-debug.apk` and grants camera/storage/sensor permissions.
+- Disables cellular modem & NFC (keeps **Wi-Fi + Bluetooth** enabled).
+- Disables ~45 background GMS, telephony, browser, and Evenwell telemetry packages for user 0 (freeing RAM & reducing heat), while **strictly protecting** `com.hmdglobal.camera2*`, `co.light.lightprocessingservice`, `com.hmdglobal.camera2.lmediaprocessing`, and PureDisplay services.
+- Sets `au.pureview.appliance/.ui.MainActivity` as the default **`HOME` launcher**.
+
+### 2.5 Optional Hardware Recon Profile
+To run a full HAL / Vendor-Tag dump and push your device's vendor profile onto the phone:
+```bash
+nix run .#pureview-probe -- --trace-capture
+adb push local_dumps/recon_*/light_vendor_profile.json /sdcard/PureViewAppliance/light_vendor_profile.json
+```
+
+### 2.6 Rollback to Stock Anytime
+```bash
+nix run .#pureview-restore
+```
+Re-enables all disabled user-0 packages and restores stock launcher & radio settings without wiping photos.
+
+---
+
+## 3. Studio Telemetry Deck (`pureview-tui`) & Tethered Streaming
+
+### 3.1 Launching the Always-On Sci-Fi Telemetry Deck
+```bash
+nix run .#pureview-tui -- \
+  --profile usb-studio \
+  --blackout \
+  --raw-offload \
+  --remote-port 8088 \
+  --record ./StudioCaptures \
+  --raw-out ./StudioCaptures/raw
+```
+* **Standby vs. Auto-Record:** By default, `pureview-tui` boots in **LIVE STANDBY** (live NVDEC monitor running, **not** writing `.mkv` to disk until you press **`R`**). Pass `--auto-record` to begin archiving immediately on launch.
+* **Port `8080` Collision Safety:** If `localhost:8080` is already occupied on your laptop (e.g., by a local LLM server), `pureview-tui` and `pureview-stream-rx` automatically pick a free ephemeral localhost port and forward it to `phone:8080`.
+* **Responsive XMonad Tiling:** Automatically adapts between full 2-column wide view, narrow stacked tiles (`<96` cols), and compact height splits (`<24` / `<18` rows).
+* **Subtle Recording State Cue:** In Standby the deck pulses in **Cyan / Violet**; when recording is armed/active (`R`) it shifts cleanly into **Crimson / Amber** with an active `● REC` badge and `HH:MM:SS` clip timer.
+
+### 3.2 Transport Profiles (Wired & Wireless — Zero Lost Critical Data)
+The `PV9S` binary protocol (`:9095`) uses a **two-tier per-client queue**:
+1. **Lossless Reliable Queue (Priority):** `VIDEO_CONFIG`, `META_JSON`, `RAW_DNG`, `LIGHT_LRI`, and `GYRO_BATCH` are **never dropped** and always preempt video frames.
+2. **Bounded Video Queue with Adaptive Congestion Feedback:** On Wi-Fi profiles, if queue fill rises, the phone's Venus hardware encoder dynamically lowers bitrate (`PARAMETER_KEY_VIDEO_BITRATE`) *before* frames need to drop.
+
+| Profile | Transport | Codec & Mode | Target Bitrate | Best For |
+|---|---|---|---|---|
+| `usb-studio` | USB-C 3.1 (`adb forward`) | 4K30 HEVC (`3840×2160`) | 100 Mbps fixed | Studio mastering, zero-compression-artifact capture |
+| `usb-1080p60` | USB-C 3.1 (`adb forward`) | 1080p60 HEVC (`1920×1080`) | 80 Mbps fixed | Smooth 60 fps motion / virtual webcam (`--v4l2 /dev/video10`) |
+| `wifi-5g` | 5 GHz Wi-Fi (`--host <ip>`) | 1080p30 HEVC | 28 Mbps adaptive | Untethered indoor wireless monitoring & capture |
+| `wifi-safe` | 2.4/5 GHz Wi-Fi (`--host <ip>`) | 720p30 HEVC | 10 → 4 Mbps adaptive | Long-range or crowded RF environments |
+
+### 3.3 `pureview-tui` Hotkey Reference
+| Key | Label | Action |
+|---|---|---|
+| **`R`** | `REC / STOP` | Start/stop keyframe-aligned zero-reencode `.mkv` + 200 Hz Gyroflow `.gcsv` recording |
+| **`Space`** | `PULSE` | Fire single-sensor RAM RAW16 `.dng` (streamed straight to `--raw-out`, 0 B phone storage) |
+| **`L`** | `5CAM` | Launch stock Nokia 5-camera app on phone with live `.lri` interceptor armed |
+| **`Z`** | `ZERO` | Zero relative barometer altitude (`ΔALT = 0.0m`) and 3D Hall magnetic baseline for 3D scanning |
+| **`W`** | `WEB` | Open the Web Studio UI in your default browser (`xdg-open`) |
+| **`U`** | `LINK` | Start/stop the live PV9S video uplink |
+| **`B`** | `DARK` | Toggle pure-black OLED Blackout (`0W` screen heat savings; touch screen to wake) |
+| **`M`** | `MON` | Toggle the RTX NVDEC `mpv` live monitor window |
+| **`P`** | `BUS` | Cycle transport profile (`usb-studio` → `usb-1080p60` → `wifi-5g` → `wifi-safe`) |
+| **`O`** | `NVME` | Toggle RAW target between Host NVMe (`0B` phone storage) and Phone Disk |
+| **`I`** | `GAIN` | Cycle manual ISO (`AUTO`, `100`, `200`, `400`, `800`, `1600`, `3200`) |
+| **`S`** | `GATE` | Cycle manual shutter speed (`AUTO`, `1/1000` .. `1s`) |
+| **`E`** | `CORE` | Cycle engine mode (`LIGHT_5CAM_DIRECT`, `FAST_CAMERA2_PRO`, `HYBRID_STOCK_5CAM`) |
+| **`A`** | `MATX` | Cycle Light ASIC preset (`FUSION_5CAM`, `MONO_3CAM`, `DEPTH_1200`, `NONE`) |
+| **`Q`** | `HALT` | Clean shutdown (closes recorder, stops stream, wakes phone OLED) |
+
+### 3.4 Headless CLI Receiver (`pureview-stream-rx`)
+All profiles and flags are also available without the TUI for scripting or `v4l2loopback` virtual webcam use:
+```bash
+# Wired 1080p60 virtual webcam (/dev/video10 for OBS / OpenCV / Meet):
+nix run .#pureview-stream-rx -- --profile usb-1080p60 --blackout --v4l2 /dev/video10
+
+# Wireless 5 GHz with auto-reconnect:
+nix run .#pureview-stream-rx -- --profile wifi-5g --host <phone-ip> --reconnect \
+  --blackout --raw-offload --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+```
+
+### 3.5 Gyroflow Stabilization Workflow
+Every recorded `.mkv` clip automatically writes a matching `.gcsv` file containing 200 Hz `icm4x6xx` gyroscope + accelerometer samples (essential because the Nokia 9 PureView lenses have no OIS in order to preserve rigid 5-camera stereo calibration). Drop both the `.mkv` and `.gcsv` into **Gyroflow** for cinema-grade stabilization and horizon lock.
+
+---
+
+## 4. 5-Camera `.lri` Live Interceptor & Unpacker
+
+When you take a 5-camera photo in the stock Nokia Camera app, the Light ASIC captures **all 5× 12 MP 10-bit raw frames simultaneously** into a ~72–120 MB `.lri` container in `/sdcard/DCIM/Camera/IMG_*.lri`, submits it to `co.light.lightprocessingservice`, and **deletes the `.lri` ~9.3 seconds later**.
+
+### 4.1 Capturing a 5-Camera `.lri` Automatically (Locked Bootloader)
+1. Start `pureview-tui` (with `--raw-out ./StudioCaptures/raw`).
+2. Press **`L`** in the TUI — this launches the stock 5-camera app on the phone while `HybridLightPipeline` keeps watching in the background.
+3. Tap the shutter on the phone.
+4. Within ~1–5 seconds, `HybridLightPipeline` copies the `.lri` to staging (~0.3s on UFS 2.1), streams it in 256 KB zero-RAM chunks over PV9S (`TYPE_LIGHT_LRI = 6`) with timeout-proof framing, saves `PV9_5CAM_<timestamp>.lri` + `PV9_5CAM_<timestamp>.lri.pose.json` on your NixOS host, and deletes the temporary phone copy (`0 B` left on phone; preserved on phone if a cable disconnect happens mid-transfer).
+
+### 4.2 Inspecting an `.lri` Container (`pureview-lri-inspect`)
+```bash
+nix run .#pureview-lri-inspect -- ./StudioCaptures/raw/PV9_5CAM_*.lri
+# Optional: --json or --dump-headers ./headers_out
+```
+Shows every `LELR` block (`LightHeader`, `ViewPreferences`, `GPSData`), raw payload size, protobuf header size, and wire field counts.
+
+### 4.3 Unpacking into 5× 16-Bit RAW DNGs, Contact Sheet & Calibration (`pureview-lri-unpack`)
+```bash
+nix run .#pureview-lri-unpack -- ./StudioCaptures/raw/PV9_5CAM_*.lri --save-npz
+```
+Creates `<lri_stem>_unpacked/` containing:
+| Output File | Description |
+|---|---|
+| `A1_rgb_f00.dng`, `A5_rgb_f00.dng` | Full 12 MP (`4032×3016`) 16-bit **Bayer CFA Adobe DNG 1.4** with factory `RGGB` pattern, `BlackLevel=64`, `WhiteLevel=1023`, `D65` `ColorMatrix1` + `ForwardMatrix1`, and `AsShotNeutral`. Opens natively in Darktable, RawTherapee, Lightroom, and `rawpy`. |
+| `A2_mono_f00.dng`, `A3_mono_f00.dng`, `A4_mono_f00.dng` | Full 12 MP (`4032×3016`) 16-bit **True Filterless Monochrome LinearRaw Adobe DNG 1.4** (~2.4× cleaner luminance than the RGB sensors!). |
+| `*_preview.png` | Fast half-res sRGB tone-mapped & white-balanced previews of each eye. |
+| `contact_sheet.png` | 3×2 visual grid of all 5 sensors (with exposure, gain, focus hall code, die temp, stats) + **Tile 6: 2D Optical Array Baseline Map** plotted from the real decoded 3D `[R | t]` extrinsics. |
+| `calibration.json` | Full per-sensor `K` intrinsics, 3D `[R | t]` extrinsics, polynomial distortion coefficients, 6-illuminant color matrices, exposure/gain/focus metadata, and ToF range. |
+| `raw_stack.npz` *(with `--save-npz`)* | Compressed NumPy `uint16` 5-sensor tensor bundle ready for PyTorch / CUDA RTX 2000 processing. |
+
+Useful flags: `--out <dir>`, `--no-dng`, `--no-preview`, `--save-npz`, `--no-flip`.
+
+---
+
+## 5. 3D Scanner Rig & Full 9-Sensor Hub (`RigSensorHub`)
+
+Every non-privileged (`perm: n/a`) hardware sensor on the Nokia 9 PureView is wired into [`RigSensorHub.kt`](../app/src/main/java/au/pureview/appliance/sensor/RigSensorHub.kt), streamed into `pureview-tui`, exposed over HTTP, and **automatically stamped into `<filename>.pose.json` sidecars** next to every `.dng` and `.lri` capture.
+
+### 5.1 Wired Sensors & 3D-Scanning Uses
+| Sensor | Chip | Telemetry Exposed | 3D Scanner / Cinema Role |
+|---|---|---|---|
+| **9-DOF Rotation Vector** | `icm4x6xx` + `bmm150` DSP | `quaternionWxyz`, `headingDeg`, `pitchDeg`, `rollDeg` | Gravity-aligned & compass-oriented camera pose priors for COLMAP / 3D Gaussian Splatting; live TUI spirit level |
+| **Gravity & Linear Accel** | `icm4x6xx` | `gravityMps2`, `linearAccelMps2`, `linearAccelMag` | Horizon leveling & motion-blur detection |
+| **Stationary / Motion Detect** | Qualcomm DSP + fallback | `isStationary` (`LOCK` / `MOV` in TUI) | Hardware tripod-lock indicator for sharp multi-second & 5-cam scans |
+| **Barometer** | `bosch_bmp285` | `pressureHpa`, `altitudeM`, `deltaAltitudeM` | ~10 cm relative elevation tracking for multi-height/jib 3D scans (`Z` key zeros `ΔALT`) |
+| **Ambient Light** | `cm36686` | `lux`, `ev100` | Continuous incident light meter logged per capture |
+| **Proximity** | `cm36686` | `proximityCm`, `isProximityNear` | Optional **wave-to-shoot** zero-shake shutter trigger (brief 60–900 ms hand wave over bezel) |
+| **3-Axis Magnetometer (3D Hall)** | `bosch_bmm150` | `magCalUt`, `magRawUt`, `magDeltaUt`, `magTriggerActive`, `magAccessorySlot` | Compass + **3D Hall-effect magnetic rig trigger & clip-on filter ID** |
+| **Laser ToF** | `ST VL53L0` (Light ASIC) | `tof_range_mm` in `.lri` / `calibration.json` | Active IR metric distance anchor for passive stereo scale calibration |
+
+### 5.2 Hall Effect on the Nokia 9 PureView — How It Works & How to Use It
+The **Hall effect** generates a measurable voltage when a magnetic field passes perpendicularly through a current-carrying semiconductor—giving wear-free, waterproof sensing through solid glass or plastic.
+- While Android does not expose the phone's binary flip-cover Hall switch (`AH1902`), the phone's **Bosch `BMM150` 3-axis magnetometer (`TYPE_MAGNETIC_FIELD_UNCALIBRATED`)** is itself a full **3D magnetic field sensor**.
+- Earth's ambient field is only ~50–60 µT; a small \$0.20 neodymium magnet 1–2 cm away spikes the raw field by **+200 to +1,500 µT**.
+- **`RigSensorHub` turns this into three zero-wire, zero-battery hardware inputs:**
+  1. **Physical Magnetic Shutter Lever:** Mount a small sliding magnet on the 3D-printed handle; when `magDeltaUt` crosses `magneticThresholdUt` (default `220 µT`, with hysteresis), it fires the shutter cleanly through the sealed IP67 body.
+  2. **Automatic Clip-On Filter / Mask ID (`magAccessorySlot`):** Embed a small magnet at a distinct position/polarity in each magnetic front attachment; `RigSensorHub` classifies the dominant 3D field axis into `POS_X`, `NEG_X`, `POS_Y`, `NEG_Y`, `POS_Z`, or `NEG_Z` (`NONE` when clear).
+  3. **3D-Scanner Turntable Pulse Trigger:** Tape a tiny magnet to a turntable rim so every rotation pulses `magneticTriggerEnabled` to snap a calibrated 5-cam frame automatically.
+
+### 5.3 Configuring Sensors & Triggers via HTTP / `curl`
+Both automated triggers (`waveToShootEnabled` and `magneticTriggerEnabled`) default to **`false`** for safety so pocket/desk motion never misfires. Arm or zero them anytime:
+```bash
+# Read live 9-DOF + barometer + Lux + 3D Hall magnetometer JSON:
+curl -s http://127.0.0.1:8088/api/sensors | jq .
+
+# Zero relative altitude (ΔALT=0.0m) and ambient magnetic baseline (same as pressing Z in TUI):
+curl -s -X POST http://127.0.0.1:8088/api/sensors/config \
+  -d '{"zeroAltitude": true, "zeroMagneticBaseline": true}' | jq .
+
+# Arm magnetic rig trigger (220 uT threshold) and wave-to-shoot:
+curl -s -X POST http://127.0.0.1:8088/api/sensors/config \
+  -d '{"magneticTriggerEnabled": true, "magneticThresholdUt": 220, "waveToShootEnabled": true}' | jq .
+```
+
+### 5.4 Typical 3D-Scanner Capture Workflow
+1. Launch `pureview-tui` with `--raw-out ./StudioCaptures/raw`.
+2. Hold the rig at your starting scan height and press **`Z`** (zeros `ΔALT = 0.0m` and locks ambient magnetic baseline).
+3. Press **`L`** to enter 5-camera mode; walk around your object pausing briefly until `POSE` shows green **`LOCK`** (or use a tripod/turntable) and snap 5-camera `.lri` shots at each station.
+4. Each shot lands as `PV9_5CAM_<ts>.lri` + `PV9_5CAM_<ts>.lri.pose.json` (with 9-DOF quaternion, gravity, heading, relative altitude, and Lux).
+5. Unpack each scan station with `pureview-lri-unpack --save-npz` to extract the 5 calibrated 12 MP frames + `calibration.json`.
+
+---
+
+## 6. Phone App, Web Studio, iPhone & Apple Watch Remote Control
+
+All web UIs and REST/Shortcut endpoints are served directly from the phone on port **`:8080`**, and mirrored onto your LAN by `pureview-tui` / `pureview-stream-rx` on **`--remote-port 8088`** (so your iPhone and Apple Watch work even when the Nokia 9 PureView is USB-C tethered with Wi-Fi turned off!).
+
+### 6.1 Remote Interfaces
+- **Desktop Web Studio:** `http://<laptop-or-phone-ip>:8088/` (or press **`W`** in `pureview-tui`) — live viewfinder preview, remote shutter, manual ISO/shutter/engine/preset controls, RAW `.dng` gallery download, and HAL vendor-tag inspector.
+- **Control from Another Phone (iPhone / Android):** `http://<laptop-or-phone-ip>:8088/remote` — portrait dark-mode UI with big **START/STOP REC**, **SHUTTER**, **OLED Blackout**, toggleable preview, battery %, thermal °C warning, drop counter, and quick ISO/shutter/profile pickers. *(Tip: On iOS Safari, tap Share → Add to Home Screen for a full-screen remote app.)*
+- **Apple Watch Web UI:** `http://<laptop-or-phone-ip>:8088/watch`.
+- **Apple Watch Shortcuts (Action Button / Complication / Siri):** Create a 2-action Shortcut (`Get Contents of URL` → `Show Result` or `Speak Text`) pointing to:
+  - `http://<laptop-ip>:8088/watch/toggle-rec` — starts/stops host `.mkv` clip recording (when bridged via `pureview-tui`) or phone stream + blackout.
+  - `http://<laptop-ip>:8088/watch/shutter` — fires shutter.
+  - `http://<laptop-ip>:8088/watch/status` — returns compact one-line status (e.g., `LIVE [usb-studio 100M D:0] | 38.4C | 86%(USB) | 12 shots`).
+  - `http://<laptop-ip>:8088/watch/blackout` — toggles OLED blackout.
+
+### 6.2 Complete HTTP API Reference (`:8080` on phone / `:8088` via LAN bridge)
+| Method & Path | Purpose |
+|---|---|
+| `GET /` | Desktop Web Studio HTML |
+| `GET /remote` | Mobile portrait remote HTML |
+| `GET /watch` | Apple Watch compact web remote HTML |
+| `GET /api/preview.jpg` | Single live JPEG frame from viewfinder |
+| `GET /api/status` | Full JSON: `settings`, `tether`, `health` (battery/temp/power), `sensors` (9-DOF/baro/lux/mag), `mediaCount`, upload stats |
+| `GET /api/sensors` | Dedicated live `RigSensorHub` JSON snapshot |
+| `POST /api/sensors/config` | Configure triggers (`waveToShootEnabled`, `magneticTriggerEnabled`, `magneticThresholdUt`, `zeroAltitude`, `zeroMagneticBaseline`) |
+| `POST /api/tether` | Configure/start/stop PV9S stream (`profile`, `videoStreaming`, `codec`, `width`, `height`, `fps`, `bitrateMbps`, `rawOffloadOnly`, `oledBlackout`) |
+| `POST /api/capture` | Fire single-sensor shutter |
+| `POST /api/launch-5cam` | Launch stock 5-camera engine (`com.hmdglobal.camera2`) with `.lri` interceptor armed |
+| `POST /api/settings` | Patch `manualIso`, `manualExposureNs`, `manualFocusDiopters`, `engineMode`, `lightPreset`, `format` |
+| `GET /api/media` / `GET /media/<name>` | List and download captured `.dng` / `.jpg` files |
+| `GET /api/probe` | Live Camera2 & Light ASIC vendor-tag reconnaissance JSON |
+
+### 6.3 On-Device & Standalone Features
+- **Bluetooth HID Shutter:** Any Bluetooth selfie/tripod shutter remote (mapped to `KEYCODE_VOLUME_UP`, `VOLUME_DOWN`, `CAMERA`, `ENTER`, `HEADSETHOOK`) fires the shutter with 400 ms debounce.
+- **Standalone Wi-Fi Auto-Upload Receiver (`pureview-dng-receiver`):**
+  ```bash
+  nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
+  ```
+  Enter `http://<pc-ip>:9090/upload` in the phone's **Wi-Fi / BT** drawer to auto-push every DNG/JPEG over 5 GHz Wi-Fi without tethering.
+
+---
+
+## 7. Hardware Cinema Rig, Cooling & Untethered Field Capture
+
+See [`../hardware/rig-openscad/BUILD_PLAN.md`](../hardware/rig-openscad/BUILD_PLAN.md) and [`../hardware/rig-openscad/pureview9_cage.scad`](../hardware/rig-openscad/pureview9_cage.scad) for the full parametric 3D-printed cinema cage featuring:
+- Reversible rear thermal stack (`1.5 mm` silicone pad + `50×50×10 mm` aluminum heatsink + `40 mm` 5V Noctua fan) for **8–15 °C lower SoC/battery temperatures**.
+- Captive **M.2 2230 NVMe + USB-C PD passthrough** dock bay + ergonomic power-bank side grip + dual forward-facing cold shoes (shotgun mic + LED light) + 52 mm/58 mm front filter/polarization-mask ring + Arca-Swiss tripod base.
+- **Print material:** Print in **PETG / PETG-CF / ASA** (not PLA, which softens near warm batteries/heatsinks).
+
+---
+
+## 8. Troubleshooting & Quick Fixes
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `adb devices` shows `unauthorized` | ADB daemon started as `root` (`sudo adb`) or RSA dialog not accepted | Run `sudo adb kill-server && adb start-server` as your **normal user**, unlock the phone, and tap **Allow**. |
+| `iPhone /remote` doesn't load on `:8088` | NixOS firewall blocking TCP `8088` or wrong laptop IP | Check `ip a` for your Wi-Fi IP and open port `8088` (`networking.firewall.allowedTCPPorts = [ 8088 ]` or `sudo iptables -I nixos-fw -p tcp --dport 8088 -j ACCEPT`). |
+| `localhost:8080` busy on laptop | Another local service (e.g., LLM server) uses `:8080` | Handled automatically! `pureview-tui` and `pureview-stream-rx` pick a free ephemeral local port and print it in the log. |
+| Phone screen stays dark after closing TUI | OLED Blackout overlay active | Tap anywhere on the phone screen (or long-press) to wake, or press `B` in `pureview-tui`. |
+| Want to return phone to factory state | Stage-1 user-0 changes active | Run `nix run .#pureview-restore` — restores all packages, radios, and default launcher without erasing photos. |

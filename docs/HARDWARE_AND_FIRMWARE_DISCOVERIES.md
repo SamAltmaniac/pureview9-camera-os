@@ -1,0 +1,123 @@
+# Nokia 9 PureView (`AOP_sprout` / `Beholder`) — Hardware & Firmware Discoveries
+
+This document archives every empirical hardware, optical, kernel, HAL, and Light ASIC firmware fact verified directly on our real **Nokia 9 PureView** (`AOP_sprout`, Android 10 build `Nokia/Beholder_00WW/AOP_sprout:10/QKQ1.190828.002/00WW_5_25Y:user/release-keys`, slot `_a`) and from direct binary analysis of the `AOP_sprout` Linux kernel, `asic_fw_fl5.bin`, `com.qti.chi.override.so`, `lightimx386.bin`, and `/vendor/bin/lcc`.
+
+> **Legal / Hygiene Note:** No proprietary HMD, Qualcomm, or Light binaries or APKs are redistributed in this repository. All reverse-engineering findings below were derived for clean-room interoperability on hardware owned by the user.
+
+---
+
+## 1. Camera Subsystem & Android Package Layout (`00WW_5_25Y`)
+
+### 1.1 Logical Camera Endpoints (`dumpsys media.camera`)
+`cameraserver` exposes **only 2 logical Camera2 devices** (the 5 rear sensors are *not* exposed individually through standard Android Camera2):
+- **Device `0` (`Back`):** Logical 5-camera rear array behind the Light Lux Capacitor ASIC.
+- **Device `1` (`Front`):** Single 20 MP front sensor (`truly_imx476`, 5 MP Tetracell binned).
+
+### 1.2 Stock Light / HMD Camera Packages
+| Package | Install Path | Role |
+|---|---|---|
+| `com.hmdglobal.camera2` | `/system/app/Camera/Camera.apk` *(not `priv-app`!)* | Stock Camera UI; invokes `light.co.lightsdk.camera2` and submits `.lri` fusion jobs |
+| `co.light.lightprocessingservice` | `/system/priv-app/light_processing_service_release/` | Privileged Light Polar Fusion Engine (`LibCpWrapper`, `Processor`, `ProcessRequestHandler`) |
+| `com.hmdglobal.camera2.lmediaprocessing` | `/system/priv-app/hmd_image_fusion_process/` | Background fusion queue & Google Photos processing content provider |
+| `com.qti.service.colorservice`, `com.evenwell.whitebalance*` | `/system/product/app`, `/system/priv-app` | PureDisplay color management (protected during Stage-1 debloat) |
+
+### 1.3 Live 5-Camera Capture & `.lri` Lifecycle (Verified via Logcat Trace)
+1. `com.hmdglobal.camera2` sends `CaptureRequest.Key(co.light.stacked_capture_state)` and receives `CaptureResult.Key(co.light.stacked_capture_total_size)`.
+2. The Light ASIC captures all 5× 12 MP IMX386 sensors synchronously and streams the `.lri` container over dual CSI-2 RDI channels to `/storage/emulated/0/DCIM/Camera/IMG_YYYYMMDD_HHMMSS.lri` (~72–120 MB).
+3. `CAM_LightRawServiceFusi` submits a fusion request to `co.light.lightprocessingservice` (`Mode FAST_STACKED` for color, `Mode MONO` for monochrome, `Width 3016 Height 4032`, **`Delete LRI true`**).
+4. `LibCpWrapper` builds the fused 12 MP `.dng` + `.jpg` (~5–9 seconds), updates MediaStore, and **deletes the `.lri` ~9.3 seconds after capture**.
+5. Because the `.lri` remains intact on UFS 2.1 storage for ~9 seconds, our non-root `HybridLightPipeline` interceptor stages it in ~0.3s and streams it losslessly over USB-C (`PV9S TYPE_LIGHT_LRI = 6`) before deletion.
+
+### 1.4 Discovered Camera2 Vendor Tags
+Verified across `dumpsys media.camera`, live logcat traces, `com.qti.chi.override.so`, and Light SDK:
+- **Light (`co.light.*`):**
+  - Request keys: `co.light.stacked_capture_state`, `co.light.burst_fps`, `co.light.burst_count`, `co.light.burst_capture_offset`, `co.light.zoom_factor`, `co.light.iso_range_min`, `co.light.iso_range_max`, `co.light.shutter_range_min`, `co.light.shutter_range_max`, `co.light.focus_type`, `co.light.fd_rois`.
+  - Result keys: `co.light.stacked_capture_total_size`, `co.light.stacked_capture_num_transfers`, `co.light.stacked_capture_fw`, `co.light.tripod_fw`, `co.light.ife_lcs_map`, `co.light.bps_lcs_map`, `co.light.ipe_cct`, `co.light.ipe_ccm`.
+- **Qualcomm CamX / CHI (`com.qti.chi.*`, `org.codeaurora.qcamera3.*`):**
+  - `com.qti.chi.multicamerasensorconfig.sensorsyncmodeconfig` (`0x80480000`, `byte[8]`)
+  - `org.codeaurora.qcamera3.sensor_meta_data.EEPROMInformation` (`0x800b0003`, `byte[13012]`)
+  - `org.codeaurora.qcamera3.sensor_meta_data.cameraPosition` (`0x800b0006`, `int32`), `mountAngle` (`0x800b0005`, `int32`)
+  - `org.codeaurora.qcamera3.iso_exp_priority.*`, `manualWB.color_temperature_range`, `histogram.*`, `instant_aec.*`.
+
+---
+
+## 2. Verified 5-Lens Optical Array & `.lri` Binary Format
+
+Measured directly from unpacking real captured file `PV9_5CAM_20261227_013125_206_7592875600243.lri` (`76,125,240 bytes`, `72.60 MB`, 7 `LELR` blocks):
+
+### 2.1 Exact Factory-Calibrated 3D Sensor Geometry (Unit-Specific in `/vendor/lightcal`)
+| Camera ID | Hardware Sensor (`HwInfo`) | Pixel Format | Position `(X, Y, Z)` vs `A1` | Focal Length `f` | Principal Point `(cx, cy)` | Real Shot Telemetry (`21.88 ms`) |
+|---|---|---|---|---|---|---|
+| **`A1`** | `SENSOR_IMX386` (RGB, Ref) | `4032×3016` `RGGB` | `(  0.00,   0.00,  0.00) mm` | `3277.1 px` | `(2016.5, 1478.5)` | `gain=3.85×`, `T=45°C` |
+| **`A2`** | **`SENSOR_IMX386_MONO`** | `4032×3016` `MONO` | `( -6.45, +11.17, -0.24) mm` | `3278.3 px` | `(2020.4, 1491.5)` | **`gain=1.62×`**, `T=41°C` |
+| **`A3`** | **`SENSOR_IMX386_MONO`** | `4032×3016` `MONO` | `(+12.90,  -0.10, +0.15) mm` | `3267.5 px` | `(2017.0, 1494.3)` | **`gain=1.62×`**, `T=41°C` |
+| **`A4`** | **`SENSOR_IMX386_MONO`** | `4032×3016` `MONO` | `( -6.47, -11.16, -0.11) mm` | `3264.9 px` | `(2018.4, 1494.7)` | **`gain=1.62×`**, `T=42°C` |
+| **`A5`** | `SENSOR_IMX386` (RGB) | `4032×3016` `RGGB` | `(-12.90,  -0.12, -0.20) mm` | `3268.2 px` | `(2018.3, 1523.3)` | `gain=3.85×`, `T=42°C` |
+
+**Key optical takeaways:**
+- **Hexagonal Ring Geometry:** `A2`–`A5` lie on a ring of radius **`12.90 mm`** around center lens `A1`.
+- **Max Stereo Baseline:** **`25.80 mm`** horizontally (`A5 ↔ A3`) and **`22.33 mm`** vertically (`A4 ↔ A2`).
+- **Equilateral Monochrome 3D Stereo Triangle:** The 3 filterless monochrome sensors (`A2`, `A3`, `A4`) form a **`22.33 mm` equilateral triangle** (120° apart), giving **isotropic 2D stereo depth** with zero blind edge orientation.
+- **Verified ~2.4× Monochrome Photon Efficiency:** At identical `21.88 ms` exposure, the 3 monochrome sensors required only **`1.62×` analog gain** vs **`3.85×` analog gain** on the 2 Bayer RGB sensors—confirming ~2.4× higher native luminance SNR right out of silicon.
+- **Calibration Completeness:** Every `.lri` embeds per-lens `K` intrinsics (at multiple focus distances, `300 mm` and `750 mm`), 3D `[R | t]` extrinsics, polynomial distortion (`fit_cost ≈ 0.00084`), 15 KB per-lens vignetting maps, and 6-illuminant color matrices (`D65`, `A`, `D50`, `D75`, `F11`, `ILL_8`).
+
+### 2.2 Critical `.lri` Binary & Protobuf Quirks (Verified)
+1. **`LELR` 32-byte little-endian block header:** `<4sQQIB7s` (`magic="LELR"`, `combined_length`, `header_offset`, `header_length`, `message_type` where `0=LightHeader`, `1=ViewPreferences`, `2=GPSData`). A single photo spans ~7 `LELR` blocks with `LightHeader` split across multiple blocks (Block `#00` holds the 72.50 MB raw frames + `CameraModule[5]`; `#02` holds `HwInfo` + geometry; `#03` holds 75 KB vignetting maps; `#04` holds 15 color calibration entries; `#05` holds `FactoryDeviceCalibration`; `#06` holds runtime metadata).
+2. **`RAW_PACKED_10BPP` (format code `7`) bit layout:** **Little-endian 4-pixel / 5-byte bit-packed** (NOT standard MIPI CSI-2 4-MSB + 5th-LSB byte order!):
+   ```text
+   p0 =  b0        | ((b1 & 0x03) << 8)
+   p1 = (b1 >> 2)  | ((b2 & 0x0F) << 6)
+   p2 = (b2 >> 4)  | ((b3 & 0x3F) << 4)
+   p3 = (b3 >> 6)  | ( b4         << 2)
+   ```
+   10-bit IMX386 black pedestal = `64`, white saturation = `1023`.
+3. **Extrinsics Bundle Index:** Intrinsics `K` appear in `geometry.focus_bundles[0..1]`, while canonical 3D `[R | t]` extrinsics appear in **`geometry.focus_bundles[2]`** (always scan all bundles for `R` and `t`).
+
+---
+
+## 3. Light Lux Capacitor ASIC Hardware & Firmware (`asic_fw_fl5.bin`)
+
+Verified directly from `arch/arm64/boot/dts/fih/AOP/sdm845-light-camera.dtsi`, `asic-flash_aop-evb.dtsi`, `fl5_i2c.json`, `update_asic_fw.sh`, `vendor/etc/asic_fw_fl5.bin` (`489,316 bytes`), `com.qti.chi.override.so`, `com.qti.sensormodule.lightimx386.bin`, and `/vendor/bin/lcc`.
+
+### 3.1 ASIC Architecture & Bus Wiring
+- **Processor & OS:** **ARM Cortex-R4** running FreeRTOS (`AsicFwS2`, product codename `libra`).
+- **On-ASIC Hardware Blocks:** Onboard **LPDDR** frame buffer, **5× MIPI RX → MIPI2AXI**, **AXI2MIPI** TX with MIPI Virtual Channels, **IDI MUX** (direct preview passthrough), and **SyncIO** hardware frame synchronization.
+- **Peripherals Behind the ASIC (`fl5_i2c.json`):**
+  - I2C ch `0..4`: 5× IMX386 modules (`A1`–`A5`) + 5× `LC898214` VCM actuators (`0x72`) + VCM EEPROM (`0x73`) + Module EEPROM (`0x50`).
+  - I2C ch `10`: `INA231` (`0x40`) power/current monitor.
+  - I2C ch `18`: `ST VL53L0` ToF laser rangefinder (`0x29`), `LM3644` dual-LED flash (`0x63`), and dedicated **ASIC Gyroscope (`0x68`)** (`task_gyro_master.cpp`).
+- **Host Interconnect (`sdm845-light-camera.dtsi`):**
+  - **Control:** I2C (`i2c-5`, address `0x10`, 1 MHz) + IRQ (`tlmm 128`) + UART (`qupv3_se12_2uart`).
+  - **Data:** **Two separate 4-lane MIPI CSI-2 PHYs** wired to Snapdragon 845 (`csiphy-sd-index = <1>`, `csiphy1-sd-index = <0>`), feeding Qualcomm CamX `UsecaseLightRaw` dual RDI streams (`LightRawLri0` + `LightRawLri1`).
+  - **Firmware Storage:** External JEDEC SPI NOR flash (`m25p80` / `/dev/mtd0`, firmware at offset `0x70000`, factory ASIC calibration at `0x110000`–`0x150000`), switchable between ASIC and Snapdragon via `/sys/devices/platform/soc/soc:spi_switch/control/mode` (`asic` ↔ `qcom`).
+  - **Firmware Image Format:** `asic_fw_fl5.bin` begins with `0x00001234` magic + section table + 32-byte SHA-256 hash — **unencrypted plaintext ARM Cortex-R4 code** with no RSA/ECDSA signature block in the header.
+
+### 3.2 Definitive Answer: Does Stock ASIC Firmware Support Live Multi-Sensor Video?
+1. **Live Continuous Preview / Video (`AsicFwS2/src/usecase_preview.cpp`) — NO (hardcoded firmware guard):**
+   - Stock `asic_fw_fl5.bin` implements **only two** capture usecases: `usecase_preview.cpp` and `usecase_hires.cpp`.
+   - `usecase_preview.cpp` explicitly rejects >1 camera with: **`"Number of preview cameras > 1 not supported"`**.
+   - During preview/video it routes a **single** sensor via the internal **IDI MUX** straight to Snapdragon 845 and disables stereo disparity AF (`"Not using disparity target_hc of %d for video"`).
+2. **Synchronized Multi-Sensor RAW Bursts ("Burst-Video" `.lri`) (`AsicFwS2/src/usecase_hires.cpp`) — YES (built in):**
+   - `usecase_hires.cpp` triggers 2–5 sensors in lockstep via `SyncIO` into onboard LPDDR, constructs `ltpb.LightHeader` on-ASIC, and drains RAW10 + header over **both CSI-2 PHYs** using MIPI Virtual Channels (`Tx virtual channel %u`).
+   - Built-in burst support: `co.light.burst_count`, `co.light.burst_fps`, `Setting burst frame time to %f`, bounded per burst by the ASIC's LPDDR heap (`Invalid burst request, not enough capture memory`).
+   - `com.qti.sensormodule.lightimx386.bin` already defines sensor resolution modes for `4032×3016`, `4032×2268`, **`1920×1080`**, and **`1280×720`**.
+   - `disparityfocus.cpp` already captures an **aux sensor synchronized to live preview** via `SyncIO` + `MIPI2AXI` without stopping the live preview stream.
+   - Factory CLI **`/vendor/bin/lcc`** (supports Camera3 HAL workflows `-f/-S/-R/-F/-e/-g`, raw I2C passthrough `-p`, and direct `/sdcard/DCIM/Camera/RDI_*.lri` output via `persist.vendor.camera.enableLightRawCaptureWithLcc=TRUE`) is present on-device, but **SELinux-blocked (`Permission denied`)** without Stage-2 root (alongside `/sys/class/i2c-adapter/i2c-5/5-0010/` and `/sys/asic/link/`).
+3. **True Continuous Multi-Sensor Video (Stage-2 Custom ASIC Firmware) — Physically Possible on Silicon:**
+   - The `> 1 preview camera` limit is purely a firmware check: `hal_axi2mipi.cpp` already implements continuous-frame TX (`hal_axi2mipi_set_frame_mode(..., axi2mipi_cont_frame_t)`) across **two independent 4-lane CSI-2 PHYs** with Virtual Channels, and SPI NOR flashing via `m25p80` provides Snapdragon-side recovery if a patched firmware experiment fails.
+
+---
+
+## 4. Verified Non-Camera Hardware Sensor Inventory (`dumpsys sensorservice`)
+
+All of the following sensors are verified live on `AOP_sprout` with **`perm: n/a`** (usable with zero special permissions and zero root) and are wired into [`RigSensorHub.kt`](../app/src/main/java/au/pureview/appliance/sensor/RigSensorHub.kt):
+
+| Hardware IC | Vendor | Android Sensor Type(s) | Notes |
+|---|---|---|---|
+| **`icm4x6xx`** (ICM-40605) | TDK-InvenSense | Accelerometer (`1`), Gyroscope (`4`), Uncalibrated Accel (`35`) & Gyro (`16`), plus Qualcomm DSP `Gravity` (`9`), `Linear Acceleration` (`10`), `Rotation Vector` (`11`), `Game Rotation Vector` (`15`), `Stationary Detect` (`29`), `Motion Detect` (`30`) | Low-noise MEMS IMU; 200 Hz raw stream feeds Gyroflow `.gcsv`; fused 9-DOF + tripod lock feeds `.pose.json` |
+| **`bosch_bmm150`** | Bosch | Magnetometer (`2`), **Uncalibrated Magnetometer (`14`)**, `GeoMag Rotation Vector` (`20`) | Dual-purpose: true compass heading **and** raw 3D Hall-effect magnetic trigger / 6-slot clip-on accessory detector |
+| **`bosch_bmp285`** | Bosch | Pressure (`6`) | High-precision barometer (±0.12 hPa, ~10 cm relative altitude resolution for multi-height 3D scanning) |
+| **`cm36686`** | Vishay Capella | Ambient Light (`5`), Proximity (`8`) | Incident Lux + EV100 meter and zero-shake wave-to-shoot trigger |
+| **`AH1902`** *(DTS only)* | Diodes Inc. | *(Not exposed in `SensorManager`)* | Binary flip-cover Hall switch; superseded cleanly by `bosch_bmm150` uncalibrated 3D magnetic field sensing |
+| **`ST VL53L0`** *(ASIC I2C `0x29`)* | STMicroelectronics | *(Not exposed in `SensorManager`)* | Active IR ToF rangefinder; logged directly inside `.lri` (`LightHeader.tof_range`) |
+| **Secondary Gyro (`0x68`)** *(ASIC I2C)* | Light ASIC bus | *(Not exposed in `SensorManager`)* | Dedicated ASIC-synced gyro logged inside `.lri` (`LightHeader.imu_data`) |

@@ -1,33 +1,39 @@
 # PureView 9 Camera OS (`AOP_sprout` / `beholder`)
 
-Turn an end-of-life **Nokia 9 PureView** (Android 10, Snapdragon 845, 5× 12MP ZEISS sensors + Light Lux Capacitor ASIC) into a stripped-down, dedicated **Wi-Fi + Bluetooth + USB-C Tethered & Untethered Computational Camera Rig**.
+Turn an end-of-life **Nokia 9 PureView** (Android 10, Snapdragon 845, 5× 12MP ZEISS sensors + Light Lux Capacitor ASIC) into a stripped-down, dedicated **Wi-Fi + Bluetooth + USB-C Tethered & Untethered Computational Camera & 3D Scanner Rig**.
 
-> **Master Plan & Hardware Rig:** See [`docs/ROADMAP_AND_ARCHITECTURE.md`](docs/ROADMAP_AND_ARCHITECTURE.md) for the full software/multi-camera roadmap and [`hardware/rig-openscad/BUILD_PLAN.md`](hardware/rig-openscad/BUILD_PLAN.md) for the 3D-printed cooled NVMe cinema cage BOM, concept render, and parametric OpenSCAD CAD.
+### Documentation Index
+* **[Complete User Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** — Full manual covering every feature, CLI tool, TUI hotkey, 5-camera `.lri` interception/unpacking, 3D scanner & Hall-effect magnetometer workflows, Apple Watch / iPhone remotes, HTTP API reference, and troubleshooting.
+* **[Hardware & Firmware Discoveries (`docs/HARDWARE_AND_FIRMWARE_DISCOVERIES.md`)](docs/HARDWARE_AND_FIRMWARE_DISCOVERIES.md)** — Verified findings from our real Nokia 9 PureView: Light ASIC Cortex-R4 firmware (`asic_fw_fl5.bin`), dual-CSIPHY bus, exact 25.80 mm 5-lens 3D geometry, Camera2 vendor tags, and all 9 non-privileged sensors.
+* **[Master Roadmap & Architecture (`docs/ROADMAP_AND_ARCHITECTURE.md`)](docs/ROADMAP_AND_ARCHITECTURE.md)** — Phase A–D engineering roadmap (RTX 2000 GPU lab, Stage-2 root/ASIC video, untethered NVMe capture, cinema rig).
+* **[3D-Printed Cinema Rig Build Plan (`hardware/rig-openscad/BUILD_PLAN.md`)](hardware/rig-openscad/BUILD_PLAN.md)** — Parametric OpenSCAD cage (`pureview9_cage.scad`), thermal cooling stack, BOM, concept render, and print settings.
+* **[Stage-2 Root & Priv-App Guide (`rom/stage2-aosp-privapp/STAGE2_UNLOCK_AND_ROM_GUIDE.md`)](rom/stage2-aosp-privapp/STAGE2_UNLOCK_AND_ROM_GUIDE.md)** — Optional bootloader unlock, mandatory `/persist` & `/dev/mtd0` backups, and Magisk `priv-app` install.
 
 ---
 
 ## Architecture Overview
 
 1. **Light ASIC & Camera2 Recon Toolkit (`tools/recon/`)**
-   - `probe_light_hal.sh`: Non-destructive ADB probe for locked Android 10. Extracts `dumpsys media.camera -v 2` (all logical/physical Camera IDs, RAW stream sizes, and registered Camera2 Vendor Tags), system camera package metadata, and optional live 5-camera logcat capture traces.
-   - `parse_camera_dump.py`: Parses the raw dump into `vendor_tags_report.md` and a runtime `light_vendor_profile.json` that the camera app loads dynamically from `/sdcard/PureViewAppliance/light_vendor_profile.json`.
+   - `probe_light_hal.sh`: Non-destructive ADB probe for locked Android 10. Extracts `dumpsys media.camera -v 2` (all logical/physical Camera IDs, RAW stream sizes, and registered Camera2 Vendor Tags), system camera package metadata, and live 5-camera logcat capture traces.
+   - `parse_camera_dump.py`: Parses the raw dump into `vendor_tags_report.md` and a runtime `light_vendor_profile.json` loaded dynamically by the phone app.
 
 2. **Stage-1 Locked-Bootloader Appliance Provisioner (`tools/appliance/`)**
-   - `provision_appliance.sh`: Powers down the LTE cellular baseband and NFC while keeping **Wi-Fi + Bluetooth** active; strips ~45 background Google Mobile Services, telephony, browser, and telemetry packages for `user 0` (~2+ GB RAM freed for 240MP Light ASIC DNG fusion) while strictly protecting `com.hmdglobal.camera2`, Light services, and PureDisplay; installs **PureView 9 Camera OS** and sets it as the default `HOME` launcher (plus optional Device Owner Kiosk mode via `--kiosk`).
+   - `provision_appliance.sh`: Powers down cellular baseband & NFC while keeping **Wi-Fi + Bluetooth** active; strips ~45 background GMS, telephony, browser, and Evenwell telemetry packages for `user 0` while strictly protecting `com.hmdglobal.camera2*`, Light processing services, and PureDisplay; installs **PureView 9 Camera OS** and sets it as the default `HOME` launcher.
    - `restore_stock.sh`: One-command non-destructive rollback restoring stock packages and radio settings without wiping photos.
 
-3. **Purpose-Built Camera Appliance App (`app/` — `au.pureview.appliance`)**
-   - **Zero-Bloat Standalone APK (~1.5 MB):** Pure Android Camera2 / DngCreator / NIO stack—zero Google Play Services dependencies, boots straight into a pure-black 18:9 P-OLED landscape viewfinder as the OS `HOME` launcher.
-   - **Three Shooting Pipelines:**
-     - **5-CAM ASIC (Direct):** Injects discovered/profiled Light Lux Capacitor & Qualcomm Vendor Tags (`co.light.*`, `com.hmdglobal.*`, `org.codeaurora.qcamera3.*`) into `Camera2` RAW16 DNG + JPEG capture requests and logs HAL vendor result metadata.
-     - **FAST PRO (Zero-Lag):** Instant single-sensor `Camera2` RAW16 DNG + JPEG capture with manual ISO, shutter speed, manual focus (diopters), EV compensation, burst (`3x`/`5x`), and built-in intervalometer timelapse.
-     - **HYBRID 5-CAM (Hot-Folder):** Invokes the stock `com.hmdglobal.camera2` 5-camera engine while running a stabilized background `FileObserver` + poller on `/sdcard/DCIM/Camera` & `/sdcard/DCIM/PureView` to ingest finished 5-camera RAW DNGs, compute histograms, and wirelessly offload them automatically.
-   - **Wi-Fi Photo Studio & Remote Viewfinder (`:8080`):** Browse to `http://<phone-ip>:8080` from any laptop/tablet/phone for a live remote viewfinder, remote shutter, remote ISO/shutter/ASIC controls, one-click RAW `.dng` downloads over 5 GHz 802.11ac Wi-Fi, and live HAL vendor-tag inspection.
-   - **Wireless PC/NAS Auto-Upload (`tools/companion/pc_dng_receiver.py`):** Background WebDAV/HTTP `PUT` queue pushing every new `.dng` and `.jpg` straight to your computer or NAS.
-   - **Bluetooth HID Remote Shutter:** Cross-keycode debounced support for Bluetooth tripod buttons and selfie remotes.
+3. **Purpose-Built Camera & 3D-Scanner Appliance App (`app/` — `au.pureview.appliance`)**
+   - **Zero-Bloat Standalone APK (~1.5 MB):** Pure Android Camera2 / MediaCodec / DngCreator / NIO stack — boots straight into a pure-black 18:9 P-OLED landscape viewfinder as the OS `HOME` launcher.
+   - **Tethered Sensor-Head (`PV9S` `:9095`) & Live `.lri` Interceptor:** Streams 4K30 100 Mbps HEVC (USB-C) or adaptive 5 GHz Wi-Fi video, 200 Hz Gyroflow IMU, zero-storage RAM RAW16 `.dng`, and intercepts transient 72–120 MB **5-camera `.lri`** raw containers before stock software deletes them (~0 B left on phone).
+   - **Full 9-Sensor 3D-Scanner Hub (`RigSensorHub.kt`):** Wires `icm4x6xx` 9-DOF quaternion/pitch/roll/heading + hardware tripod lock (`stationary_detect`), `bosch_bmm150` calibrated + uncalibrated **3D Hall-effect magnetometer** (magnetic shutter lever & 6-slot clip-on filter ID), `bosch_bmp285` barometer (`ΔALT` ~10 cm), and `cm36686` Lux/EV100 + wave-to-shoot proximity trigger. Automatically stamps `.pose.json` sidecars onto every `.dng` and `.lri`.
+   - **Embedded Studio & Remotes (`:8080`, bridged on `:8088`):** Desktop Web Studio (`/`), mobile portrait remote (`/remote`), Apple Watch UI (`/watch`), Apple Watch Shortcuts (`/watch/toggle-rec`, `/watch/shutter`, `/watch/status`, `/watch/blackout`), and full sensor/camera JSON REST API.
+   - **Bluetooth HID Remote Shutter & Standalone Wi-Fi DNG Auto-Upload (`pureview-dng-receiver`).**
 
-4. **Stage-2 Unlocked Bootloader / AOSP `priv-app` & GSI Build (`rom/stage2-aosp-privapp/`)**
-   - Soong `Android.bp`, `privapp-permissions-pureview.xml`, minimal AOSP 10 (`VNDK 29`) `pureview_appliance.mk` product makefile, `init.aop.camera_perf.rc` Snapdragon 845 tuning, and `STAGE2_UNLOCK_AND_ROM_GUIDE.md` (including mandatory `/persist` 5-lens factory optical calibration backup instructions).
+4. **NixOS RTX 2000 Studio Deck & 5-Camera `.lri` Toolkit (`tools/tui/`, `tools/lri/`, `tools/companion/`)**
+   - **`pureview-tui`:** Always-on Charmbracelet Bubble Tea sci-fi telemetry deck (responsive XMonad tiling, live 5-node optical array, 3-row throughput oscilloscope, live 9-DOF/baro/Lux/Hall telemetry, NVDEC `mpv` monitor, keyframe-aligned `.mkv` + `.gcsv` recording, `.pose.json` sidecars, LAN Watch/iPhone bridge).
+   - **`pureview-lri-inspect` & `pureview-lri-unpack`:** Inspect and unpack 5-camera `.lri` containers into **5× 16-bit Adobe DNG 1.4 files** (3× true filterless LinearRaw Mono + 2× Bayer CFA RGB with factory `ColorMatrix1` & `AsShotNeutral`), fast previews, 3×2 `contact_sheet.png` with real decoded 2D millimeter lens baseline plot, `calibration.json`, and `raw_stack.npz`.
+
+5. **Stage-2 Unlocked Bootloader / AOSP `priv-app` & Parametric 3D Rig (`rom/stage2-aosp-privapp/`, `hardware/rig-openscad/`)**
+   - Soong `Android.bp`, `privapp-permissions-pureview.xml`, minimal AOSP 10 (`VNDK 29`) product makefile, Snapdragon 845 tuning, and parametric OpenSCAD cooled NVMe cinema cage.
 
 ---
 
@@ -124,9 +130,13 @@ nix run .#pureview-provision -- --apply
 nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 nix run .#pureview-restore
 
-# Sci-Fi Always-On Studio Deck (Charmbracelet Bubble Tea TUI + RTX NVDEC monitor + MKV/Gyroflow + RAM RAW16 + Watch/iPhone bridge):
+# Sci-Fi Always-On Studio Deck (Charmbracelet Bubble Tea TUI + RTX NVDEC monitor + MKV/Gyroflow + RAM RAW16 + 5-Cam LRI + 9-Sensor Pose + Watch/iPhone bridge):
 nix run .#pureview-tui -- --profile usb-studio --blackout --raw-offload \
   --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# Inspect & unpack a captured 5-camera Light .lri into 5× 16-bit DNGs, contact sheet & calibration.json:
+nix run .#pureview-lri-inspect -- ./StudioCaptures/raw/PV9_5CAM_*.lri
+nix run .#pureview-lri-unpack -- ./StudioCaptures/raw/PV9_5CAM_*.lri --save-npz
 
 # Headless CLI — Wired USB-C 3.1 Studio Mode (4K30 HEVC 100 Mbps):
 nix run .#pureview-stream-rx -- --profile usb-studio --blackout --raw-offload \
