@@ -1,9 +1,9 @@
 use crate::pv9s::{
-    adb_forward_with_fallback, get_recording_preset, get_transport_profile, http_json,
-    open_browser_url, read_pv9s_packet_tcp, start_remote_proxy, ReadPacketError, RemoteProxyHandle,
-    SinkManager, TransportProfile, FLAG_HEVC, FLAG_KEYFRAME, PROFILE_ORDER, PV9S_HEADER_SIZE,
-    REC_PRESETS, TYPE_GYRO_BATCH, TYPE_LIGHT_LRI, TYPE_META_JSON, TYPE_RAW_DNG, TYPE_VIDEO_CONFIG,
-    TYPE_VIDEO_FRAME,
+    adb_forward_with_fallback, ensure_appliance_ready_adb, get_recording_preset,
+    get_transport_profile, http_json, open_browser_url, read_pv9s_packet_tcp, start_remote_proxy,
+    ReadPacketError, RemoteProxyHandle, SinkManager, TransportProfile, FLAG_HEVC, FLAG_KEYFRAME,
+    PROFILE_ORDER, PV9S_HEADER_SIZE, REC_PRESETS, TYPE_GYRO_BATCH, TYPE_LIGHT_LRI, TYPE_META_JSON,
+    TYPE_RAW_DNG, TYPE_VIDEO_CONFIG, TYPE_VIDEO_FRAME,
 };
 use anyhow::{bail, Result};
 use chrono::Local;
@@ -297,6 +297,7 @@ impl StudioState {
             }
             if let (Some(sp), Some(cp)) = (ok_sp, ok_cp) {
                 self.log(format!("USB-C TUNNEL LOCKED :: :{sp} (PV9S) / :{cp} (CTRL)"));
+                ensure_appliance_ready_adb(cp, &log_ref);
             }
         }
 

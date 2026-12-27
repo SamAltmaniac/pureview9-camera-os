@@ -371,6 +371,41 @@ pub fn adb_forward_with_fallback(
     bail!("adb forward failed: {}", combined.trim());
 }
 
+/// Checks if the PureView9 Camera Appliance HTTP control server is reachable over
+/// the forwarded USB-C port; if the socket returns empty EOF (e.g. phone screen was
+/// asleep or the app wasn't open), automatically wakes & launches `au.pureview.appliance`
+/// via ADB and waits briefly for `:8080` to come online.
+pub fn ensure_appliance_ready_adb(control_port: u16, log_fn: &dyn Fn(String)) -> bool {
+    if http_json("127.0.0.1", control_port, "GET", "/api/status", None).is_ok() {
+        return true;
+    }
+    log_fn("PHONE APPLIANCE IDLE :: WAKING & LAUNCHING au.pureview.appliance...".into());
+    let _ = Command::new("adb")
+        .args(["shell", "input", "keyevent", "KEYCODE_WAKEUP"])
+        .output();
+    let _ = Command::new("adb")
+        .args([
+            "shell",
+            "am",
+            "start",
+            "-n",
+            "au.pureview.appliance/.ui.MainActivity",
+        ])
+        .output();
+    for _ in 0..15 {
+        thread::sleep(Duration::from_millis(300));
+        if http_json("127.0.0.1", control_port, "GET", "/api/status", None).is_ok() {
+            log_fn("PHONE APPLIANCE ONLINE :: au.pureview.appliance READY".into());
+            return true;
+        }
+    }
+    log_fn(
+        "APPLIANCE DID NOT ANSWER ON :8080 :: Unlock phone & open PureView9 Camera Appliance"
+            .into(),
+    );
+    false
+}
+
 /// Pure-std HTTP/1.1 JSON client for talking to phone control API (`:8080`).
 pub fn http_json(
     host: &str,
@@ -418,6 +453,11 @@ pub fn http_json(
 
     let mut raw = Vec::new();
     sock.read_to_end(&mut raw)?;
+    if raw.is_empty() {
+        bail!(
+            "Empty HTTP response (EOF) from {host}:{port} — ensure PureView9 Camera Appliance is unlocked & running on the phone"
+        );
+    }
     let sep = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")

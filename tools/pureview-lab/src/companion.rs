@@ -1,8 +1,9 @@
 use crate::pv9s::{
-    adb_forward_with_fallback, get_recording_preset, get_transport_profile, http_json,
-    read_pv9s_packet_tcp, start_remote_proxy, ReadPacketError, SinkManager, FLAG_HEVC,
-    FLAG_KEYFRAME, PROFILE_ORDER, PV9S_HEADER_SIZE, REC_PRESETS, TYPE_GYRO_BATCH, TYPE_LIGHT_LRI,
-    TYPE_META_JSON, TYPE_RAW_DNG, TYPE_VIDEO_CONFIG, TYPE_VIDEO_FRAME,
+    adb_forward_with_fallback, ensure_appliance_ready_adb, get_recording_preset,
+    get_transport_profile, http_json, read_pv9s_packet_tcp, start_remote_proxy, ReadPacketError,
+    SinkManager, FLAG_HEVC, FLAG_KEYFRAME, PROFILE_ORDER, PV9S_HEADER_SIZE, REC_PRESETS,
+    TYPE_GYRO_BATCH, TYPE_LIGHT_LRI, TYPE_META_JSON, TYPE_RAW_DNG, TYPE_VIDEO_CONFIG,
+    TYPE_VIDEO_FRAME,
 };
 use anyhow::{bail, Context, Result};
 use chrono::Local;
@@ -122,6 +123,7 @@ pub fn run_stream_rx(mut cfg: StreamRxConfig) -> Result<()> {
         println!(
             "[+] USB-C ADB tunnel ready: localhost:{stream_port} (PV9S) & localhost:{control_port} (Control)"
         );
+        ensure_appliance_ready_adb(control_port, &*log_cb);
     }
 
     let sinks = Arc::new(SinkManager::new(
