@@ -15,7 +15,7 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | Capability | Tool / Component | Locked Stage 1 | Stage 2 Root | Transport / Compute | Status |
 |---|---|:---:|:---:|---|---|
 | **Dedicated Camera OS Launcher** | `au.pureview.appliance` + `pureview-provision` | ✅ | ✅ | Android 10 user-0 debloat (reversible) | Verified on HW |
-| **4K30 100M / 1080p60 80M Video** | `PV9S` (`:9095`) + `pureview-tui` / `pureview-stream-rx` | ✅ | ✅ | USB-C 3.1 + RTX NVDEC (~1% CPU) | Verified on HW |
+| **4K30 100M / 1080p60 80M Video** | `PV9S` (`:9095`) + `pureview-tui` / `pureview-stream-rx` (`pureview-lab`) | ✅ | ✅ | USB-C 3.1 + RTX NVDEC (~1% CPU), native Rust | Verified on HW |
 | **Adaptive Wi-Fi Video (5G / Safe)** | `wifi-5g` (28M) / `wifi-safe` (10→4M) | ✅ | ✅ | 5 GHz / 2.4 GHz LAN, lossless RAW/IMU | Verified on HW |
 | **7 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether + night/torch switch | Built & Tested |
 | **In-Camera Real-Time EIS** | `FastCamera2Engine` (`V` key / `--eis` / Web & iPhone) | ✅ | ✅ | Snapdragon 845 Camera2 EIS | Built & Tested |
@@ -23,7 +23,7 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` (`pureview-lab`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** single-pass 200 Hz `.gcsv` warp + NVENC + Factory `K` + `vidstab` | Built & Tested |
 | **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` (`pureview-lab live-stab`) | ✅ | ✅ | Live `PV9S` → **Rust+`wgpu` Vulkan** / Rayon CPU warp → `v4l2`/mpv/MKV | Built & Tested |
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
-| **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
+| **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` (`pureview-lab`) | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
 | **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` (`pureview-lab unpack`) | ✅ | ✅ | Native Rust+Rayon → 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` + `.npz` | Built & Tested |
 | **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, guided depth, `.ply` cloud, L-RGB fusion | Built & Tested |
 | **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
@@ -41,7 +41,7 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
                        │     Nokia 9 PureView (AOP_sprout, Android 10) │
                        │  • HOME launcher: au.pureview.appliance       │
                        │  • 5× 12MP ZEISS IMX386 + Light ASIC          │
-                       │  • Camera2 EIS + 6 Unified Recording Presets  │
+                       │  • Camera2 EIS + 7 Unified Recording Presets  │
                        │  • RigSensorHub (9-DOF IMU, BMM150 3D Hall,   │
                        │    BMP285 Barometer, CM36686 Lux/Proximity)   │
                        │  • PV9S Binary Server (:9095) + HTTP (:8080)  │
@@ -53,12 +53,14 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
                                        │                  │
                                        ▼                  ▼
                        ┌───────────────────────────────────────────────┐
-                       │     NixOS Host + NVIDIA RTX 2000 (XMonad)     │
-                       │  • pureview-tui (Rust Ratatui sci-fi deck)    │
+                       │ NixOS Host + NVIDIA RTX 2000 (pureview-lab)   │
+                       │  Single 100% Free Native Rust + wgpu Binary:  │
+                       │  • pureview-tui (Ratatui sci-fi deck)         │
+                       │  • pureview-stream-rx / pureview-dng-receiver │
                        │  • mpv NVDEC monitor + pureview-live-stab     │
                        │  • Zero-reencode .mkv + 200 Hz Gyroflow .gcsv │
-                       │  • pureview-stabilize (Rust+wgpu 200Hz gyro)  │
-                       │  • pureview-lri-unpack -> 5× DNG + cal.json   │
+                       │  • pureview-stabilize (wgpu 200Hz gyro)       │
+                       │  • pureview-lri-inspect / pureview-lri-unpack │
                        │  • pureview-lri-3d -> .ply + L-RGB (Vulkan)   │
                        │  • LAN Reverse Proxy (:8088)                  │
                        └───────────────────────┬───────────────────────┘
@@ -210,8 +212,8 @@ The `PV9S` binary protocol (`:9095`) uses a **two-tier per-client queue**:
 | **`A`** | `MATX` | Cycle Light ASIC preset (`FUSION_5CAM`, `MONO_3CAM`, `DEPTH_1200`, `NONE`) |
 | **`Q`** | `HALT` | Clean shutdown (closes recorder, stops stream, wakes phone OLED) |
 
-### 3.4 Headless CLI Receiver (`pureview-stream-rx`)
-All profiles, presets, and flags are also available without the TUI for scripting or `v4l2loopback` virtual webcam use:
+### 3.4 Headless CLI Receiver (`pureview-stream-rx` / `pureview-lab stream-rx`)
+All profiles, presets, and flags are also available in native Rust without the TUI for scripting or `v4l2loopback` virtual webcam use:
 ```bash
 # Wired 1080p60 virtual webcam (/dev/video10 for OBS / OpenCV / Meet) with in-camera EIS:
 nix run .#pureview-stream-rx -- --preset webcam-1080p60-eis --v4l2 /dev/video10
@@ -398,11 +400,11 @@ All web UIs and REST/Shortcut endpoints are served directly from the phone on po
 
 ### 6.3 On-Device & Standalone Features
 - **Bluetooth HID Shutter:** Any Bluetooth selfie/tripod shutter remote (mapped to `KEYCODE_VOLUME_UP`, `VOLUME_DOWN`, `CAMERA`, `ENTER`, `HEADSETHOOK`) fires the shutter with 400 ms debounce.
-- **Standalone Wi-Fi Auto-Upload Receiver (`pureview-dng-receiver`):**
+- **Standalone Wi-Fi Auto-Upload Receiver (`pureview-dng-receiver` / `pureview-lab dng-receiver`, native Rust):**
   ```bash
   nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
   ```
-  Enter `http://<pc-ip>:9090/upload` in the phone's **Wi-Fi / BT** drawer to auto-push every DNG/JPEG over 5 GHz Wi-Fi without tethering.
+  Enter `http://<pc-ip>:9090/upload` in the phone's **Wi-Fi / BT** drawer to auto-push every DNG/JPEG over 5 GHz Wi-Fi without tethering (atomic `.part` writes, `YYYY-MM-DD/` date folders, built-in SHA-256 verification, optional `--token` Bearer auth).
 
 ---
 

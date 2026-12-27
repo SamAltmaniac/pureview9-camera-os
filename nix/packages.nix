@@ -124,58 +124,9 @@ let
     };
   };
 
-  pureview-dng-receiver = stdenv.mkDerivation {
-    pname = "pureview-dng-receiver";
-    version = "1.0.0";
-    inherit src;
-
-    nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
-
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-companion" "$out/bin"
-      install -m 0755 tools/companion/pc_dng_receiver.py "$out/libexec/pureview-companion/pc_dng_receiver.py"
-      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-dng-receiver" \
-        --add-flags "$out/libexec/pureview-companion/pc_dng_receiver.py"
-      runHook postInstall
-    '';
-
-    meta = with lib; {
-      description = "LAN HTTP/WebDAV receiver for wireless RAW DNG auto-upload from PureView 9 Camera OS";
-      platforms = platforms.linux;
-      mainProgram = "pureview-dng-receiver";
-    };
-  };
-
-  pureview-stream-rx = stdenv.mkDerivation {
-    pname = "pureview-stream-rx";
-    version = "1.0.0";
-    inherit src;
-
-    nativeBuildInputs = [ makeWrapper ];
-    dontBuild = true;
-
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/libexec/pureview-companion" "$out/bin"
-      install -m 0755 tools/companion/pureview_stream_rx.py "$out/libexec/pureview-companion/pureview_stream_rx.py"
-      makeWrapper "${pkgs.python3}/bin/python3" "$out/bin/pureview-stream-rx" \
-        --add-flags "$out/libexec/pureview-companion/pureview_stream_rx.py" \
-        --prefix PATH : "${lib.makeBinPath [ pkgs.android-tools pkgs.ffmpeg pkgs.mpv ]}"
-      runHook postInstall
-    '';
-
-    meta = with lib; {
-      description = "Ultra-low-latency PV9S USB-C/Wi-Fi studio receiver (NVIDIA NVDEC, v4l2loopback, MKV+Gyroflow, RAW DNG)";
-      platforms = platforms.linux;
-      mainProgram = "pureview-stream-rx";
-    };
-  };
-
   # 100% Free Native Rust + wgpu (Vulkan Compute) + Ratatui + Rayon Unified Host Suite
   # Targets NVIDIA RTX 2000 Ada natively via NixOS /run/opengl-driver/lib + vulkan-loader
-  # with zero unfree dependencies and zero Go/Python runtime bloat.
+  # with zero unfree dependencies and zero Go/Python runtime bloat for all 8 studio tools.
   pureview-lab = pkgs.rustPlatform.buildRustPackage {
     pname = "pureview-lab";
     version = "1.0.0";
@@ -191,7 +142,7 @@ let
     '';
 
     meta = with lib; {
-      description = "100% Free Native Rust + wgpu (Vulkan Compute) + Ratatui Telemetry Deck, 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView";
+      description = "100% Free Native Rust + wgpu (Vulkan Compute) + Ratatui Unified Studio Suite for Nokia 9 PureView";
       platforms = platforms.linux;
       mainProgram = "pureview-lab";
     };
@@ -219,6 +170,16 @@ let
         mainProgram = pname;
       };
     };
+
+  pureview-dng-receiver = mkLabWrapper
+    "pureview-dng-receiver"
+    "dng-receiver"
+    "Native Rust LAN HTTP/WebDAV receiver for wireless RAW DNG & JPEG auto-upload from PureView 9 Camera OS";
+
+  pureview-stream-rx = mkLabWrapper
+    "pureview-stream-rx"
+    "stream-rx"
+    "Native Rust headless PV9S USB-C/Wi-Fi studio receiver (NVIDIA NVDEC, v4l2loopback, MKV+Gyroflow, RAW DNG & LRI)";
 
   pureview-tui = mkLabWrapper
     "pureview-tui"

@@ -1,3 +1,4 @@
+mod companion;
 mod dng;
 mod gpu;
 mod gyro;
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 #[command(
     name = "pureview-lab",
     version,
-    about = "100% Free Native Rust + wgpu (Vulkan Compute) Telemetry Deck, 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView"
+    about = "100% Free Native Rust + wgpu (Vulkan Compute) Unified Studio Suite for Nokia 9 PureView"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -24,6 +25,93 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Headless PV9S USB-C / 5GHz Wi-Fi Studio Receiver (NVDEC / v4l2loopback / MKV+Gyroflow / RAW DNG & LRI)
+    #[command(name = "stream-rx")]
+    StreamRx {
+        /// Unified multi-axis recording profile
+        #[arg(long)]
+        preset: Option<String>,
+        /// Enable on-phone Camera2 electronic video stabilization (keep off for Gyroflow .gcsv)
+        #[arg(long)]
+        eis: bool,
+        /// Transport profile: usb-studio, usb-1080p60, wifi-5g, wifi-safe
+        #[arg(long, default_value = "usb-studio")]
+        profile: String,
+        /// Force USB-C adb forward
+        #[arg(long)]
+        usb: bool,
+        /// Phone IP for wifi-* profiles
+        #[arg(long)]
+        host: Option<String>,
+        /// PV9S binary stream port
+        #[arg(long, default_value_t = 9095)]
+        port: u16,
+        /// HTTP control port
+        #[arg(long, default_value_t = 8080)]
+        control_port: u16,
+        /// Override profile codec (hevc | h264)
+        #[arg(long)]
+        codec: Option<String>,
+        /// Override profile width
+        #[arg(long)]
+        width: Option<u32>,
+        /// Override profile height
+        #[arg(long)]
+        height: Option<u32>,
+        /// Override profile FPS
+        #[arg(long)]
+        fps: Option<u32>,
+        /// Override profile bitrate in Mbps
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// Do not call POST /api/tether automatically
+        #[arg(long)]
+        no_auto_start: bool,
+        /// Engage pure-black OLED blackout on phone to minimize heat
+        #[arg(long)]
+        blackout: bool,
+        /// Stream RAW16 DNG captures directly to laptop (0B phone storage)
+        #[arg(long)]
+        raw_offload: bool,
+        /// Automatically reconnect if Wi-Fi blips or USB cable is bumped
+        #[arg(long)]
+        reconnect: bool,
+        /// mpv/ffmpeg hardware decode backend
+        #[arg(long, default_value = "nvdec")]
+        hwdec: String,
+        /// Disable live mpv monitor window
+        #[arg(long)]
+        no_monitor: bool,
+        /// Optional v4l2loopback device (e.g. /dev/video10) for OBS/webcam
+        #[arg(long)]
+        v4l2: Option<String>,
+        /// Directory to record zero-reencode .mkv + Gyroflow .gcsv
+        #[arg(long)]
+        record: Option<PathBuf>,
+        /// Directory to save incoming RAW16 .dng & 5-cam .lri frames
+        #[arg(long)]
+        raw_out: Option<PathBuf>,
+        /// Optional LAN HTTP proxy port (e.g. 8088) for Apple Watch / iPhone
+        #[arg(long, default_value_t = 0)]
+        remote_port: u16,
+    },
+
+    /// Desktop / NAS Wi-Fi Auto-Upload HTTP/WebDAV Receiver for RAW DNG & JPEG
+    #[command(name = "dng-receiver")]
+    DngReceiver {
+        /// Folder to store incoming DNG/JPEG captures
+        output_dir: PathBuf,
+        /// Bind address
+        #[arg(long, default_value = "0.0.0.0")]
+        host: String,
+        /// Listen port
+        #[arg(long, default_value_t = 9090)]
+        port: u16,
+        /// Optional bearer / X-Appliance-Token secret required from phone
+        #[arg(long)]
+        token: Option<String>,
+    },
+
     /// Cyberpunk Sci-Fi Telemetry Deck & RTX NVDEC Studio Controller (Ratatui, XMonad-responsive)
     Tui {
         /// Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange, security-night-close
@@ -271,6 +359,65 @@ enum Commands {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Commands::StreamRx {
+            preset,
+            eis,
+            profile,
+            usb,
+            host,
+            port,
+            control_port,
+            codec,
+            width,
+            height,
+            fps,
+            bitrate,
+            no_auto_start,
+            blackout,
+            raw_offload,
+            reconnect,
+            hwdec,
+            no_monitor,
+            v4l2,
+            record,
+            raw_out,
+            remote_port,
+        } => {
+            companion::run_stream_rx(companion::StreamRxConfig {
+                preset,
+                eis,
+                profile,
+                usb,
+                host,
+                port,
+                control_port,
+                codec,
+                width,
+                height,
+                fps,
+                bitrate,
+                no_auto_start,
+                blackout,
+                raw_offload,
+                reconnect,
+                hwdec,
+                no_monitor,
+                v4l2,
+                record,
+                raw_out,
+                remote_port,
+            })?;
+        }
+
+        Commands::DngReceiver {
+            output_dir,
+            host,
+            port,
+            token,
+        } => {
+            companion::run_dng_receiver(output_dir, host, port, token)?;
+        }
+
         Commands::Tui {
             preset,
             eis,
@@ -1182,5 +1329,72 @@ mod tests {
         assert_eq!(val["mock"], "nokia9");
 
         handle.shutdown();
+    }
+
+    #[test]
+    fn test_sha256_fips_vector_and_filename_sanitize() {
+        let mut h = companion::Sha256::new();
+        h.update(b"abc");
+        assert_eq!(
+            h.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(companion::sanitize_filename("../../evil/IMG%2001.dng"), "IMG_01.dng");
+    }
+
+    #[test]
+    fn test_dng_receiver_http_put_post_auth_and_dedup() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let td = std::env::temp_dir().join(format!("pv9_rust_test_dng_rx_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td);
+
+        let srv = companion::start_dng_receiver_server(
+            td.clone(),
+            "127.0.0.1",
+            0,
+            Some("secret-studio-token".into()),
+        )
+        .unwrap();
+        let port = srv.local_port;
+
+        // 1. GET health endpoint (no auth required)
+        let health = pv9s::http_json("127.0.0.1", port, "GET", "/", None).unwrap();
+        assert_eq!(health["status"], "ok");
+
+        // 2. PUT without token -> 401 Unauthorized
+        let mut s_unauth = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s_unauth
+            .write_all(b"PUT /upload/test.dng HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA")
+            .unwrap();
+        let mut r_unauth = String::new();
+        s_unauth.read_to_string(&mut r_unauth).unwrap();
+        assert!(r_unauth.starts_with("HTTP/1.1 401"), "Expected 401, got: {r_unauth}");
+
+        // 3. PUT with Bearer token -> 201 Created + exact SHA-256
+        let mut s_ok = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s_ok.write_all(
+            b"PUT /upload/shot.dng HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-studio-token\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        )
+        .unwrap();
+        let mut r_ok = String::new();
+        s_ok.read_to_string(&mut r_ok).unwrap();
+        assert!(r_ok.starts_with("HTTP/1.1 201"), "Expected 201, got: {r_ok}");
+        assert!(r_ok.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+
+        // 4. POST duplicate filename via X-Appliance-Token + X-Filename -> auto-dedups to shot_1.dng
+        let mut s_dup = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s_dup
+            .write_all(
+                b"POST /upload HTTP/1.1\r\nHost: localhost\r\nX-Appliance-Token: secret-studio-token\r\nX-Filename: shot.dng\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345",
+            )
+            .unwrap();
+        let mut r_dup = String::new();
+        s_dup.read_to_string(&mut r_dup).unwrap();
+        assert!(r_dup.contains("\"saved\":\"shot_1.dng\""), "Expected deduped shot_1.dng, got: {r_dup}");
+
+        srv.shutdown();
+        let _ = fs::remove_dir_all(&td);
     }
 }
