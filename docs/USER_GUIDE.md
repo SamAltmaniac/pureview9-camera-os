@@ -20,12 +20,12 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **7 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether + night/torch switch | Built & Tested |
 | **In-Camera Real-Time EIS** | `FastCamera2Engine` (`V` key / `--eis` / Web & iPhone) | ✅ | ✅ | Snapdragon 845 Camera2 EIS | Built & Tested |
 | **Night Security B&W + Torch LED** | `security-night-close` (`N` B&W, `T` LED, `0.8m` focus lock) | ✅ | ✅ | ISP `CONTROL_EFFECT_MODE_MONO` + `FLASH_MODE_TORCH` | Built & Tested |
-| **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` (`pureview-lab`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** single-pass 200 Hz `.gcsv` warp + NVENC + Factory `K` + `vidstab` | Built & Tested |
+| **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` (`pureview-lab`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** single-pass 200 Hz `.gcsv` warp + NVENC + Factory `K` + `vidstab` | Verified on HW (`21.4 fps` 4K30) |
 | **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` (`pureview-lab live-stab`) | ✅ | ✅ | Live `PV9S` → **Rust+`wgpu` Vulkan** / Rayon CPU warp → `v4l2`/mpv/MKV | Built & Tested |
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
 | **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` (`pureview-lab`) | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
-| **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` (`pureview-lab unpack`) | ✅ | ✅ | Native Rust+Rayon → 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` + `.npz` | Built & Tested |
-| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, guided depth, `.ply` cloud, L-RGB fusion | Built & Tested |
+| **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` (`pureview-lab unpack`) | ✅ | ✅ | Native Rust+Rayon → 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` + `.npz` | Verified on HW |
+| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, guided depth, `.ply` cloud, L-RGB fusion | Verified on HW (`1.64s` 1200px×96) |
 | **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
 | **iPhone / Apple Watch / Web Remotes** | `:8080` bridged on `:8088` (`/`, `/remote`, `/watch/*`) | ✅ | ✅ | LAN HTTP + Shortcuts + Portrait iOS UI | Verified on HW |
 | **Bluetooth HID Remote Shutter** | `BluetoothShutterController` | ✅ | ✅ | Any BT clicker (cross-key debounced) | Verified on HW |

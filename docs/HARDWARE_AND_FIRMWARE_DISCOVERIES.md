@@ -153,3 +153,18 @@ This section logs approaches we tested or proved impossible so future work never
 | **Multi-Language `PV9S` Header Drift** | Maintaining separate Python (`live_gyro_stab.py`), Go (`tools/tui/pv9s.go`), and Kotlin (`Pv9sProtocol.kt`) `PV9S` readers | The Python `live_gyro_stab.py` parser read a 22-byte header instead of the real 24-byte `Pv9sProtocol.kt` header (`4B magic + 1B ver + 1B type + 1B sid + 1B flags + 8B ts + 4B len + 4B seq`). | Consolidated all host `PV9S` framing into one shared Rust module (`tools/pureview-lab/src/pv9s.rs`) used by both `pureview-tui` and `pureview-live-stab`. |
 | **PLA for Cinema Cage Rig** | Printing phone cage / heatsink mount in standard PLA | PLA softens around ~55 °C, right where the SD845 + Light ASIC + battery dump heat. | Print structural cage & thermal mounts in **PETG / PETG-CF / ASA** (`80–105 °C` heat deflection). |
 
+---
+
+## 6. Verified Host RTX 2000 Ada Vulkan Compute Benchmarks (`pureview-lab`)
+
+Measured live on **NixOS + NVIDIA RTX 2000 Ada Generation Laptop GPU (8 GB, Vulkan via `/run/opengl-driver/lib` + `hevc_nvenc`)** using the 100% free native Rust + `wgpu` binary (`feat/rust-wgpu-lab`):
+
+| Workload | Previous Python / CPU Pipeline | Native Rust + `wgpu` (RTX 2000 Vulkan) | Speedup / Improvement |
+|---|---|---|---|
+| **5-Cam Plane-Sweep Stereo + Guided Refinement** | `5.90s` (`800×598 × 64` planes, CPU NumPy) | **`0.47s`** (`1200×898 × 96` planes, `3.37×` more voxels) | **~42× faster per voxel** |
+| **5-Sensor L-RGB + 3-Mono Fusion (`2016×1508`)** | `1.31s` (CPU NumPy) | **`0.18s`** (RTX Vulkan Compute) | **7.3× faster** |
+| **End-to-End `.lri` 3D Scan (`.ply` + PNGs + L-RGB)** | `11.61s` (`18,615` pts @ 800px×64) | **`1.64s`** (**`37,515`** colored metric pts @ 1200px×96, median `236.1 mm` vs AF `270.0 mm`) | **7.1× faster wall-clock, 2× denser 3D cloud, zero PyTorch/CUDA** |
+| **4K30 (`3840×2160`) 200 Hz `.gcsv` Gyro Stab + Horizon Lock** | `~2.1 fps` pass-1 + `4.5 fps` pass-2 FFmpeg `vidstab` (~8+ min, no gyro/horizon lock) or 3.2 GiB unfree `gyroflow` build | **`38.56s` (`21.4 fps`)** for 824 frames (27.7s, 5,540 IMU samples) via Vulkan warp + `hevc_nvenc` | **~12× faster, true 200 Hz gyro + horizon lock, zero unfree `mdk-sdk`** |
+| **Wi-Fi Auto-Upload Receiver (`pureview-dng-receiver`)** | Python `http.server` | Native multi-threaded Rust (`0.0.0.0:9090`, auto-LAN IP detection, FIPS SHA-256) | Verified live on `192.168.1.109:9090` |
+
+
