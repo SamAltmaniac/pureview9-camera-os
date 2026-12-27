@@ -1,0 +1,34 @@
+[package]
+name = "pureview-lab"
+version = "1.0.0"
+edition = "2021"
+description = "100% Free Native Rust + wgpu (Vulkan Compute) 5-Camera 3D Scanner, L-RGB Fusion & 200Hz Gyro Video Stabilizer for Nokia 9 PureView"
+license = "MIT"
+
+[[bin]]
+name = "pureview-lab"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+bytemuck = { version = "1.20", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.28"
+png = "0.17"
+pollster = "0.4"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+signal-hook = "0.3"
+wgpu = { version = "24.0", default-features = false, features = ["wgc", "wgsl"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+naga = { version = "24.0", features = ["wgsl-in"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
