@@ -216,6 +216,26 @@ let
     "scan-merge"
     "Native Rust multi-station 3D scanner merger (IMU/barometer/turntable pose seeding, trimmed Point-to-Plane ICP, voxel fusion, binary PLY & 3DGS transforms.json)";
 
+  pureview-lri-superres = mkLabWrapper
+    "pureview-lri-superres"
+    "superres"
+    "Native Rust 3-sensor monochrome Drizzle super-resolution (27-48 MP B&W) + 16-bit DNG/TIFF & 32-bit PFM L-RGB master export";
+
+  pureview-lri-hdr = mkLabWrapper
+    "pureview-lri-hdr"
+    "hdr"
+    "Native Rust zero-ghosting single-shot 5-camera HDR (32-bit .hdr + ACES) & multi-shot sigma-clipped L-RGB astrophotography stacker";
+
+  pureview-lri-bokeh = mkLabWrapper
+    "pureview-lri-bokeh"
+    "bokeh"
+    "Native Rust physically accurate ~25mm virtual-aperture bokeh, post-capture refocus, rack-focus sweep & 3D surface-normal relighting";
+
+  pureview-lri-filters = mkLabWrapper
+    "pureview-lri-filters"
+    "filters"
+    "Native Rust single-shot Stokes polarization (glare removal, DoLP/AoLP) & zero-Bayer multispectral/NDVI filter lab";
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -233,10 +253,14 @@ let
       pureview-stabilize
       pureview-live-stab
       pureview-scan-merge
+      pureview-lri-superres
+      pureview-lri-hdr
+      pureview-lri-bokeh
+      pureview-lri-filters
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete 100% free unified Rust+wgpu+Ratatui host toolkit (Cyberpunk TUI, 3D/L-RGB/Gyro Lab, multi-station 3D merger, PV9S receiver, ADB/fastboot, recon, provisioning, rollback) for Nokia 9 PureView";
+      description = "Complete 100% free unified Rust+wgpu+Ratatui host toolkit (13 studio/3D/computational photography tools + ADB/fastboot/recon/provisioning) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -258,6 +282,10 @@ in
     pureview-stabilize
     pureview-live-stab
     pureview-scan-merge
+    pureview-lri-superres
+    pureview-lri-hdr
+    pureview-lri-bokeh
+    pureview-lri-filters
     pureview9-tools
     ;
 }

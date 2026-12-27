@@ -102,6 +102,22 @@
             type = "app";
             program = "${pkgs.pureview-scan-merge}/bin/pureview-scan-merge";
           };
+          pureview-lri-superres = {
+            type = "app";
+            program = "${pkgs.pureview-lri-superres}/bin/pureview-lri-superres";
+          };
+          pureview-lri-hdr = {
+            type = "app";
+            program = "${pkgs.pureview-lri-hdr}/bin/pureview-lri-hdr";
+          };
+          pureview-lri-bokeh = {
+            type = "app";
+            program = "${pkgs.pureview-lri-bokeh}/bin/pureview-lri-bokeh";
+          };
+          pureview-lri-filters = {
+            type = "app";
+            program = "${pkgs.pureview-lri-filters}/bin/pureview-lri-filters";
+          };
         });
 
       devShells = forAllSystems (system:

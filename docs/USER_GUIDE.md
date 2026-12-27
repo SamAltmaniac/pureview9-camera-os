@@ -27,6 +27,10 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` (`pureview-lab unpack`) | ✅ | ✅ | Native Rust+Rayon → 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` + `.npz` | Verified on HW |
 | **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, scale-aware guided depth, `.ply` cloud, L-RGB fusion | Verified on HW (`1.64s` 1200px×96) |
 | **Multi-Station 3D Scan Merger** | `pureview-scan-merge` (`pureview-lab scan-merge`) | ✅ | ✅ | Native Rust IMU/barometer/turntable pose seed + trimmed Point-to-Plane ICP + voxel fusion + 3DGS `transforms.json` | Built & Tested |
+| **3-Mono Super-Res (27–48 MP)** | `pureview-lri-superres` (`pureview-lab superres`) | ✅ | ✅ | 3× full-res mono Drizzle → 16-bit LinearRaw DNG + 16-bit L-RGB TIFF + 32-bit float PFM | Built & Tested |
+| **Single-Shot HDR & Astro Stack** | `pureview-lri-hdr` (`pureview-lab hdr`) | ✅ | ✅ | Calibrated 5-cam radiance `.hdr` + ACES tonemap + multi-shot sigma-clipped L-RGB stack | Built & Tested |
+| **Synthetic 25mm Bokeh & Relight** | `pureview-lri-bokeh` (`pureview-lab bokeh`) | ✅ | ✅ | Thin-lens CoC bokeh, `--focus-sweep` rack focus, 3D surface-normal relighting | Built & Tested |
+| **Stokes Polarization & NDVI Lab** | `pureview-lri-filters` (`pureview-lab filters`) | ✅ | ✅ | Clip-on 3-mono mask: `0°/45°/90°` glare removal (DoLP/AoLP) & zero-Bayer multispectral/NDVI | Built & Tested |
 | **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
 | **iPhone / Apple Watch / Web Remotes** | `:8080` bridged on `:8088` (`/`, `/remote`, `/watch/*`) | ✅ | ✅ | LAN HTTP + Shortcuts + Portrait iOS UI | Verified on HW |
 | **Bluetooth HID Remote Shutter** | `BluetoothShutterController` | ✅ | ✅ | Any BT clicker (cross-key debounced) | Verified on HW |
@@ -328,6 +332,23 @@ Produces:
 - **`merged_cloud.ply`**: Unified binary little-endian colored + normal-oriented metric 3D cloud (voxel-fused & Statistical Outlier Removal denoised).
 - **`transforms.json`**: Nerfstudio / 3DGS-compatible camera intrinsics + refined 4×4 `transform_matrix` per station linking each `fused_lrgb.png`.
 - **`merge_report.json`**: Per-station ICP RMSE (mm), inliers, pose seed method, and final bounding box in mm.
+
+### 4.5 Computational Photography Lab (`superres`, `hdr`, `bokeh`, `filters`)
+All 4 Phase A optical & computational photography pipelines run natively in Rust on any `.lri` (or `*_unpacked/` / `*_3d/` folder):
+```bash
+# 1. 3-Sensor Monochrome Super-Resolution (~27.4 MP @ 1.5x or ~48.6 MP @ 2.0x) + 16-bit DNG/TIFF + 32-bit PFM:
+nix run .#pureview-lri-superres -- ./StudioCaptures/raw/PV9_5CAM_*.lri --scale 1.5
+
+# 2. Zero-Ghosting Single-Shot 5-Cam HDR (32-bit .hdr + ACES) OR Multi-Shot L-RGB Astro Stack (pass 2+ .lri files):
+nix run .#pureview-lri-hdr -- ./StudioCaptures/raw/PV9_5CAM_*.lri --ev 0.0
+
+# 3. Physically Accurate ~25mm Virtual-Aperture Bokeh + 5-Frame Rack-Focus Sweep + 3D Surface-Normal Relighting:
+nix run .#pureview-lri-bokeh -- ./StudioCaptures/raw/PV9_5CAM_*_3d --aperture-mm 25 --focus-sweep 5 --relight-dir "0.6,-0.5,-0.7" --relight-strength 0.4
+
+# 4. Clip-On 3-Mono Optical Filter Lab (Stokes Polarization Glare Removal OR Zero-Bayer Multispectral/NDVI):
+nix run .#pureview-lri-filters -- ./StudioCaptures/raw/PV9_5CAM_*.lri --mode polarize
+nix run .#pureview-lri-filters -- ./StudioCaptures/raw/PV9_5CAM_*.lri --mode multispectral
+```
 
 ---
 

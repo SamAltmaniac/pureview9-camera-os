@@ -3,9 +3,11 @@ mod dng;
 mod gpu;
 mod gyro;
 mod lri;
+mod optics_lab;
 mod pv9s;
 mod scan_merge;
 mod stereo3d;
+mod superres_hdr;
 mod tui;
 
 use anyhow::{bail, Result};
@@ -395,6 +397,118 @@ enum Commands {
         #[arg(long)]
         cpu_only: bool,
     },
+
+    /// 3-Sensor Monochrome Super-Resolution (27–48 MP B&W) + 16-bit Linear DNG/TIFF & 32-bit Float PFM L-RGB Master
+    #[command(name = "superres")]
+    SuperRes {
+        /// Input .lri file, *_unpacked/ dir, or *_3d/ dir
+        input: PathBuf,
+        /// Optional output directory
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Super-resolution scale factor (1.5 = ~27.4 MP, 2.0 = ~48.6 MP)
+        #[arg(long, default_value_t = 1.5)]
+        scale: f32,
+        /// Micro-contrast unsharp amount (0.0 to 1.0)
+        #[arg(long, default_value_t = 0.25)]
+        sharpen: f32,
+        /// Stereo width if auto-computing depth
+        #[arg(long, default_value_t = 1000)]
+        stereo_width: usize,
+        /// Depth planes if auto-computing depth
+        #[arg(long, default_value_t = 72)]
+        planes: usize,
+        /// Force CPU-only stereo if auto-computing depth
+        #[arg(long)]
+        cpu_only: bool,
+    },
+
+    /// Zero-Ghosting Single-Shot 5-Cam HDR (32-bit .hdr + ACES) & Multi-Shot L-RGB Astrophotography Stacker
+    #[command(name = "hdr")]
+    Hdr {
+        /// One .lri (single-shot HDR) or 2+ .lri files (multi-shot sigma-clipped L-RGB astro stack)
+        inputs: Vec<PathBuf>,
+        /// Optional output directory
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Exposure compensation in EV stops for ACES tone-mapping
+        #[arg(long, default_value_t = 0.0)]
+        ev: f32,
+        /// Sigma-clipping threshold for multi-shot astro stacking
+        #[arg(long, default_value_t = 2.5)]
+        sigma: f32,
+        /// Stereo width if auto-computing depth
+        #[arg(long, default_value_t = 800)]
+        stereo_width: usize,
+        /// Depth planes if auto-computing depth
+        #[arg(long, default_value_t = 64)]
+        planes: usize,
+        /// Force CPU-only stereo if auto-computing depth
+        #[arg(long)]
+        cpu_only: bool,
+    },
+
+    /// Physically Accurate ~25mm Virtual-Aperture Bokeh, Post-Capture Refocus, Rack-Focus Sweep & 3D Normal Relighting
+    #[command(name = "bokeh")]
+    Bokeh {
+        /// Input *_3d/ station folder or .lri file
+        input: PathBuf,
+        /// Optional output directory
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Focus plane distance in mm (defaults to scene median / AF focus)
+        #[arg(long)]
+        focus_mm: Option<f32>,
+        /// Virtual aperture diameter in mm (25.0 mm matches Nokia 9's real 5-lens baseline)
+        #[arg(long, default_value_t = 25.0)]
+        aperture_mm: f32,
+        /// Maximum Circle-of-Confusion blur radius in pixels
+        #[arg(long, default_value_t = 28.0)]
+        max_blur_px: f32,
+        /// Optional rack-focus sweep frame count (e.g. 5 renders near-to-far sequence)
+        #[arg(long, default_value_t = 0)]
+        focus_sweep: usize,
+        /// Optional 3D relight direction vector "x,y,z" (e.g. "0.6,-0.5,-0.7")
+        #[arg(long)]
+        relight_dir: Option<String>,
+        /// 3D surface-normal relighting strength (0.0 to 2.0)
+        #[arg(long, default_value_t = 0.45)]
+        relight_strength: f32,
+        /// Relight tint color "r,g,b" (e.g. "1.0,0.92,0.82" for warm tungsten)
+        #[arg(long, default_value = "1.0,1.0,1.0")]
+        relight_color: String,
+        /// Stereo width if auto-computing depth
+        #[arg(long, default_value_t = 1000)]
+        stereo_width: usize,
+        /// Depth planes if auto-computing depth
+        #[arg(long, default_value_t = 72)]
+        planes: usize,
+        /// Force CPU-only stereo if auto-computing depth
+        #[arg(long)]
+        cpu_only: bool,
+    },
+
+    /// Clip-On Optical Filter Lab: Single-Shot Stokes Polarization (Glare Removal) & Zero-Bayer Multispectral / NDVI
+    #[command(name = "filters")]
+    Filters {
+        /// Input .lri file, *_unpacked/ dir, or *_3d/ dir
+        input: PathBuf,
+        /// Optional output directory
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Filter mode: auto (uses Hall magAccessorySlot), polarize (0°/45°/90°), or multispectral (CIR/NDVI)
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        /// Stereo width if auto-computing depth
+        #[arg(long, default_value_t = 800)]
+        stereo_width: usize,
+        /// Depth planes if auto-computing depth
+        #[arg(long, default_value_t = 64)]
+        planes: usize,
+        /// Force CPU-only stereo if auto-computing depth
+        #[arg(long)]
+        cpu_only: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -732,6 +846,107 @@ fn main() -> Result<()> {
                 use_imu_prior: !no_imu_prior,
                 sor_k,
                 sor_std,
+                stereo_width,
+                planes,
+                cpu_only,
+            })?;
+        }
+
+        Commands::SuperRes {
+            input,
+            out,
+            scale,
+            sharpen,
+            stereo_width,
+            planes,
+            cpu_only,
+        } => {
+            superres_hdr::run_superres(&superres_hdr::SuperResConfig {
+                input,
+                out_dir: out,
+                scale,
+                sharpen,
+                stereo_width,
+                planes,
+                cpu_only,
+            })?;
+        }
+
+        Commands::Hdr {
+            inputs,
+            out,
+            ev,
+            sigma,
+            stereo_width,
+            planes,
+            cpu_only,
+        } => {
+            superres_hdr::run_hdr_astro(&superres_hdr::HdrAstroConfig {
+                inputs,
+                out_dir: out,
+                exposure_ev: ev,
+                sigma_clip: sigma,
+                stereo_width,
+                planes,
+                cpu_only,
+            })?;
+        }
+
+        Commands::Bokeh {
+            input,
+            out,
+            focus_mm,
+            aperture_mm,
+            max_blur_px,
+            focus_sweep,
+            relight_dir,
+            relight_strength,
+            relight_color,
+            stereo_width,
+            planes,
+            cpu_only,
+        } => {
+            let parse_vec3 = |s: &str, def: [f32; 3]| -> [f32; 3] {
+                let parts: Vec<f32> = s
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f32>().ok())
+                    .collect();
+                if parts.len() == 3 {
+                    [parts[0], parts[1], parts[2]]
+                } else {
+                    def
+                }
+            };
+            let rdir = relight_dir.map(|s| parse_vec3(&s, [0.5, -0.5, -0.7]));
+            let rcol = parse_vec3(&relight_color, [1.0, 1.0, 1.0]);
+            optics_lab::run_bokeh_relight(&optics_lab::BokehConfig {
+                input,
+                out_dir: out,
+                focus_mm,
+                aperture_mm,
+                max_blur_px,
+                focus_sweep,
+                relight_dir: rdir,
+                relight_strength,
+                relight_color: rcol,
+                stereo_width,
+                planes,
+                cpu_only,
+            })?;
+        }
+
+        Commands::Filters {
+            input,
+            out,
+            mode,
+            stereo_width,
+            planes,
+            cpu_only,
+        } => {
+            optics_lab::run_filter_lab(&optics_lab::FilterLabConfig {
+                input,
+                out_dir: out,
+                mode,
                 stereo_width,
                 planes,
                 cpu_only,
@@ -1589,6 +1804,221 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(out_dir.join("transforms.json")).unwrap())
                 .unwrap();
         assert_eq!(tr["frames"].as_array().unwrap().len(), 2);
+
+        let _ = fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn test_phase_a_superres_hdr_bokeh_and_stokes_filters() {
+        use crate::dng::{write_npy_f32_2d, write_npz_u16, write_png_rgb8};
+        use crate::optics_lab::{run_bokeh_relight, run_filter_lab, BokehConfig, FilterLabConfig};
+        use crate::superres_hdr::{run_hdr_astro, run_superres, HdrAstroConfig, SuperResConfig};
+        use std::collections::BTreeMap;
+
+        let td = std::env::temp_dir().join("pv9_phase_a_test");
+        let _ = fs::remove_dir_all(&td);
+        let udir = td.join("shot_unpacked");
+        let ddir = td.join("shot_3d");
+        fs::create_dir_all(&udir).unwrap();
+        fs::create_dir_all(&ddir).unwrap();
+
+        let (w, h) = (64usize, 48usize);
+        let (wh, hh) = (w / 2, h / 2);
+
+        // Build 5 synthetic sensors (A1 RGB, A2/A3/A4 Mono with polarized/multispectral variation, A5 RGB)
+        let mut arrays: BTreeMap<String, (usize, usize, Vec<u16>)> = BTreeMap::new();
+        let make_frame = |bias: f32, amp: f32| -> Vec<u16> {
+            let mut v = vec![0u16; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let pat = ((x as f32 * 0.25).sin() * (y as f32 * 0.25).cos() * 0.5 + 0.5) * amp + bias;
+                    v[y * w + x] = (64.0 + pat * 850.0).clamp(64.0, 1020.0) as u16;
+                }
+            }
+            v
+        };
+        arrays.insert("A1_rgb_f00".into(), (h, w, make_frame(0.15, 0.70)));
+        arrays.insert("A2_mono_f00".into(), (h, w, make_frame(0.30, 0.60))); // 0 deg polarizer
+        arrays.insert("A3_mono_f00".into(), (h, w, make_frame(0.20, 0.50))); // 45 deg polarizer
+        arrays.insert("A4_mono_f00".into(), (h, w, make_frame(0.10, 0.40))); // 90 deg polarizer
+        arrays.insert("A5_rgb_f00".into(), (h, w, make_frame(0.15, 0.70)));
+        write_npz_u16(&udir.join("raw_stack.npz"), &arrays).unwrap();
+
+        let mk_cal = |cid: &str, tx: f64, ty: f64| {
+            serde_json::json!({
+                "camera_id": cid,
+                "geometry": {
+                    "focus_bundles": [{
+                        "K": [[50.0, 0.0, 32.0], [0.0, 50.0, 24.0], [0.0, 0.0, 1.0]],
+                        "R": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                        "t": [tx, ty, 0.0]
+                    }]
+                },
+                "color": []
+            })
+        };
+        let mk_frame_meta = |idx: usize, stem: &str, cid: &str, is_mono: bool, exp_ns: u64, gain: f64| {
+            serde_json::json!({
+                "index": idx,
+                "stem": stem,
+                "camera_id": cid,
+                "sensor_type": if is_mono { "SENSOR_IMX386_MONO" } else { "SENSOR_IMX386" },
+                "is_mono": is_mono,
+                "frame_index": 0,
+                "width": w,
+                "height": h,
+                "format": "RAW_PACKED_10BPP",
+                "exposure_ns": exp_ns,
+                "analog_gain": gain,
+                "digital_gain": 1.0,
+                "lens_position": 1456,
+                "sensor_temp_c": 32,
+                "hflip": false,
+                "vflip": false,
+                "bayer_pattern": if is_mono { "MONO" } else { "RGGB" },
+                "disparity_focus_mm": 250.0,
+                "contrast_focus_mm": null,
+                "stats": {
+                    "min": 64, "max": 1020, "mean": 450.0, "p99": 950.0,
+                    "black_level": 64, "white_level": 1023,
+                    "bayer": if is_mono { "MONO" } else { "RGGB" }
+                },
+                "dng_file": null,
+                "preview_file": null
+            })
+        };
+        let cal_json = serde_json::json!({
+            "source_lri": "synth.lri",
+            "device_model": "Nokia 9",
+            "manufacturer": "HMD Global",
+            "device_fw": "00WW_5_25Y",
+            "asic_fw": "AsicFwS2",
+            "focal_length_mm": 28,
+            "reference_camera": "A1",
+            "tof_range_mm": 250.0,
+            "hw_sensors": {},
+            "frames": [
+                mk_frame_meta(0, "A1_rgb_f00", "A1", false, 20_000_000, 2.0),
+                mk_frame_meta(1, "A2_mono_f00", "A2", true, 10_000_000, 1.5),
+                mk_frame_meta(2, "A3_mono_f00", "A3", true, 20_000_000, 1.5),
+                mk_frame_meta(3, "A4_mono_f00", "A4", true, 40_000_000, 1.5),
+                mk_frame_meta(4, "A5_rgb_f00", "A5", false, 20_000_000, 2.0)
+            ],
+            "calibrations": {
+                "A1": mk_cal("A1", 0.0, 0.0),
+                "A2": mk_cal("A2", 12.0, 0.0),
+                "A3": mk_cal("A3", -12.0, 0.0),
+                "A4": mk_cal("A4", 0.0, 12.0),
+                "A5": mk_cal("A5", 0.0, -12.0)
+            },
+            "contact_sheet": null
+        });
+        fs::write(udir.join("calibration.json"), cal_json.to_string()).unwrap();
+
+        // Write synthetic metric depth (foreground 250 mm on left, background 900 mm on right) + fused_lrgb + normals
+        let mut depth = vec![0.0f32; wh * hh];
+        let mut rgb = vec![0u8; wh * hh * 3];
+        let mut norm = vec![0u8; wh * hh * 3];
+        for y in 0..hh {
+            for x in 0..wh {
+                let i = y * wh + x;
+                depth[i] = if x < wh / 2 { 250.0 } else { 900.0 };
+                rgb[i * 3] = ((x * 8) % 255) as u8;
+                rgb[i * 3 + 1] = ((y * 10) % 255) as u8;
+                rgb[i * 3 + 2] = 140;
+                norm[i * 3] = 128;
+                norm[i * 3 + 1] = 128;
+                norm[i * 3 + 2] = 255;
+            }
+        }
+        write_npy_f32_2d(&ddir.join("depth_mm.npy"), hh, wh, &depth).unwrap();
+        write_png_rgb8(&ddir.join("fused_lrgb.png"), wh, hh, &rgb).unwrap();
+        write_png_rgb8(&ddir.join("normals.png"), wh, hh, &norm).unwrap();
+        fs::write(
+            ddir.join("scan_station.json"),
+            serde_json::json!({
+                "medianDepthMm": 250.0,
+                "intrinsics": {"fx": 50.0, "fy": 50.0, "cx": 16.0, "cy": 12.0}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // 1. Test 3-Sensor Monochrome Super-Resolution (1.5x) + 16-bit DNG / TIFF / 32-bit PFM
+        let sr_out = run_superres(&SuperResConfig {
+            input: udir.clone(),
+            out_dir: Some(td.join("out_sr")),
+            scale: 1.5,
+            sharpen: 0.2,
+            stereo_width: 32,
+            planes: 16,
+            cpu_only: true,
+        })
+        .unwrap();
+        assert!(sr_out.join("superres_mono.dng").exists());
+        assert!(sr_out.join("lrgb_master_16bit.tif").exists());
+        assert!(sr_out.join("lrgb_master_linear.pfm").exists());
+
+        // 2. Test Single-Shot HDR & 2-Shot Astro Stacker
+        let hdr_out = run_hdr_astro(&HdrAstroConfig {
+            inputs: vec![udir.clone(), udir.clone()],
+            out_dir: Some(td.join("out_hdr")),
+            exposure_ev: 0.0,
+            sigma_clip: 2.5,
+            stereo_width: 32,
+            planes: 16,
+            cpu_only: true,
+        })
+        .unwrap();
+        assert!(hdr_out.join("radiance.hdr").exists());
+        assert!(hdr_out.join("hdr_tonemapped.png").exists());
+        assert!(hdr_out.join("hdr_master_16bit.tif").exists());
+
+        // 3. Test Synthetic Large-Format Bokeh + Rack-Focus Sweep + 3D Normal Relighting
+        let bk_out = run_bokeh_relight(&BokehConfig {
+            input: ddir.clone(),
+            out_dir: Some(td.join("out_bokeh")),
+            focus_mm: Some(250.0),
+            aperture_mm: 25.0,
+            max_blur_px: 12.0,
+            focus_sweep: 3,
+            relight_dir: Some([0.6, -0.4, -0.7]),
+            relight_strength: 0.5,
+            relight_color: [1.0, 0.95, 0.9],
+            stereo_width: 32,
+            planes: 16,
+            cpu_only: true,
+        })
+        .unwrap();
+        assert!(bk_out.join("bokeh_f250mm.png").exists());
+        assert!(bk_out.join("relit_3d.png").exists());
+
+        // 4. Test Stokes Polarization & Zero-Bayer Multispectral / NDVI Filter Lab
+        let pol_out = run_filter_lab(&FilterLabConfig {
+            input: udir.clone(),
+            out_dir: Some(td.join("out_pol")),
+            mode: "polarize".into(),
+            stereo_width: 32,
+            planes: 16,
+            cpu_only: true,
+        })
+        .unwrap();
+        assert!(pol_out.join("diffuse_glare_free.png").exists());
+        assert!(pol_out.join("specular_only.png").exists());
+        assert!(pol_out.join("polarization_dolp.png").exists());
+        assert!(pol_out.join("polarization_aolp_hsv.png").exists());
+
+        let ms_out = run_filter_lab(&FilterLabConfig {
+            input: udir.clone(),
+            out_dir: Some(td.join("out_ms")),
+            mode: "multispectral".into(),
+            stereo_width: 32,
+            planes: 16,
+            cpu_only: true,
+        })
+        .unwrap();
+        assert!(ms_out.join("multispectral_falsecolor.png").exists());
+        assert!(ms_out.join("ndvi_map.png").exists());
 
         let _ = fs::remove_dir_all(&td);
     }

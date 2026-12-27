@@ -41,14 +41,18 @@ Every captured `.lri` (`LELR` protobuf container) holds **all 5 simultaneous 10-
    - **Depth-Warped 5-Sensor L-RGB & 3-Mono Fusion (`0.18s` on RTX Vulkan):** Warps the 3 filterless monochrome sensors (~2.4× higher photon efficiency) and secondary RGB sensor into `A1` via per-pixel 3D depth to produce `fused_lrgb.png`, `fused_mono3.png`, and `fusion_compare.png`, merging `RigSensorHub` `.pose.json` into `scan_station.json`.
 3. **`pureview-scan-merge` (`pureview-lab scan-merge`):**
    - **Native Rust Multi-Station 3D Scanner Merger:** Combines 2+ `.lri` captures or `*_3d/` station folders into a unified metric **`merged_cloud.ply`**, Nerfstudio / **3D Gaussian Splatting (3DGS)** **`transforms.json`**, and **`merge_report.json`**. Seeds initial 6-DOF poses from `RigSensorHub` 9-DOF IMU quaternions + `bosch_bmp285` barometer `ΔALT` (or `--turntable-step-deg` for tripod turntable scanning), refines alignment via multi-scale trimmed Point-to-Plane + Point-to-Point Gauss-Newton ICP (`rayon`), and performs metric voxel-grid fusion + Statistical Outlier Removal (SOR).
+4. **`pureview-lri-superres` (`pureview-lab superres`):**
+   - **3-Sensor Simultaneous Monochrome Drizzle Super-Resolution (27.4–48.6 MP Native B&W):** Depth-projects all 3 full-resolution `4032×3016` filterless monochrome sensors (`A2`, `A3`, `A4`) onto a `--scale 1.5` or `2.0` sub-pixel Gaussian Drizzle grid (zero motion blur on moving subjects since all shutters fire in the same millisecond) and exports **16-bit LinearRaw Adobe DNG 1.4** (`superres_mono.dng`), **16-bit Linear RGB TIFF** (`lrgb_master_16bit.tif`), and **32-bit float linear PFM** (`lrgb_master_linear.pfm`).
+5. **`pureview-lri-hdr` (`pureview-lab hdr`):**
+   - **Zero-Ghosting Single-Shot 5-Cam HDR & Multi-Shot L-RGB Astrophotography Stacker:** Single `.lri` mode reconstructs calibrated linear radiance across staggered sensor exposures/gains (Debevec hat weights + highlight recovery → 32-bit Radiance `.hdr` + ACES Filmic `hdr_tonemapped.png` + 16-bit TIFF); multi-`.lri` mode aligns and sigma-clips (`--sigma 2.5`) all `N × 5` raw frames for pocket L-RGB astrophotography.
+6. **`pureview-lri-bokeh` (`pureview-lab bokeh`):**
+   - **Physically Accurate ~25 mm Virtual-Aperture Bokeh, Post-Capture Refocus & 3D Normal Relighting:** Computes thin-lens Circle of Confusion from `depth_mm.npy`, renders foreground-protected Vogel-disc bokeh with specular highlight bloom, supports `--focus-sweep N` rack-focus sequences, and applies Lambertian + Blinn-Phong 3D surface-normal relighting (`--relight-dir`, `--relight-strength`, `--relight-color`).
+7. **`pureview-lri-filters` (`pureview-lab filters`):**
+   - **Physical Clip-On Optical Filter Lab (`magAccessorySlot` auto-ID):**
+     - `--mode polarize` (`0°`/`45°`/`90°` linear polarizers over `A2`/`A3`/`A4`): exact Stokes vector `(S0, S1, S2)`, DoLP, AoLP HSV map, specular-free glare-removed diffuse image, and specular-only layer.
+     - `--mode multispectral` (narrowband / NIR+R+G filters over `A2`/`A3`/`A4`): zero-Bayer false-color CIR composite and NDVI vegetation health map.
 
-### Next RTX 2000 GPU Lab Modules (Planned in `tools/pureview-lab/`)
-- **3-Sensor Monochrome Super-Resolution (24–36 MP Native B&W):** Simultaneous sub-pixel Drizzle / multi-frame super-resolution from the 3 mono sensors (works on moving subjects because all shutters fire in the same millisecond) + 16-bit linear DNG/EXR L-RGB master export.
-- **Physically Accurate Synthetic Large-Format Bokeh & Post-Capture Refocus:** Use `depth_mm.npy` + 5-view disocclusion synthesis for true ~25 mm virtual-aperture bokeh and surface-normal relighting.
-- **Zero-Ghosting Single-Shot HDR & L-RGB Astrophotography:** Reconstruct 32-bit float HDR radiance maps from staggered-exposure `.lri` captures, or stack intervalometer `.lri` bursts (30 shots × 5 sensors = 150 raw frames) for pocket L-RGB astrophotography.
-- **Physical Optical Filter Experiments (Clip-On Front Mask + `magAccessorySlot` auto-ID):**
-  - Linear polarizers at `0°`, `45°`, `90°` over the 3 mono lenses → single-shot Stokes polarization for post-capture glare/reflection removal.
-  - Narrowband / spectral band-pass filters over the 3 filterless mono lenses → true single-shot zero-Bayer multispectral imaging.
+> **Phase A Status: 100% Complete** — All 7 computational photography & 3D scanning modules are built, unit-tested, and compiled into the single 100% free native Rust + `wgpu` binary (`pureview-lab`). Ready for **Phase B (Stage-2 root & Light ASIC video)** whenever desired.
 
 ---
 
