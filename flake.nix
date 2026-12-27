@@ -98,6 +98,10 @@
             type = "app";
             program = "${pkgs.pureview-live-stab}/bin/pureview-live-stab";
           };
+          pureview-scan-merge = {
+            type = "app";
+            program = "${pkgs.pureview-scan-merge}/bin/pureview-scan-merge";
+          };
         });
 
       devShells = forAllSystems (system:

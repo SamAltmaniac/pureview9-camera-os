@@ -4,6 +4,7 @@ mod gpu;
 mod gyro;
 mod lri;
 mod pv9s;
+mod scan_merge;
 mod stereo3d;
 mod tui;
 
@@ -354,6 +355,46 @@ enum Commands {
         #[arg(long)]
         no_hwdec: bool,
     },
+
+    /// Multi-Station 3D Scanner Merger (IMU/Barometer/Turntable Pose Seed + Trimmed Point-to-Plane ICP + Voxel Fusion + 3DGS transforms.json)
+    #[command(name = "scan-merge")]
+    ScanMerge {
+        /// Two or more *_3d/ scan station folders or raw .lri capture files
+        inputs: Vec<PathBuf>,
+        /// Output directory for merged_cloud.ply, transforms.json, and merge_report.json
+        #[arg(short, long, default_value = "./MergedScan")]
+        out: PathBuf,
+        /// Final voxel fusion resolution in millimeters
+        #[arg(long, default_value_t = 1.5)]
+        voxel_mm: f32,
+        /// Initial coarse ICP correspondence search radius in millimeters
+        #[arg(long, default_value_t = 35.0)]
+        max_corr_mm: f32,
+        /// Total ICP iterations across coarse-to-fine stages
+        #[arg(long, default_value_t = 45)]
+        icp_iters: usize,
+        /// Optional turntable rotation step per shot in degrees (overrides IMU prior)
+        #[arg(long)]
+        turntable_step_deg: Option<f64>,
+        /// Disable 9-DOF IMU / barometer pose seeding (start from centroid alignment only)
+        #[arg(long)]
+        no_imu_prior: bool,
+        /// Statistical outlier removal neighbor count (0 disables SOR)
+        #[arg(long, default_value_t = 12)]
+        sor_k: usize,
+        /// Statistical outlier removal sigma threshold
+        #[arg(long, default_value_t = 2.0)]
+        sor_std: f32,
+        /// Stereo width when auto-processing raw .lri inputs
+        #[arg(long, default_value_t = 1000)]
+        stereo_width: usize,
+        /// Depth planes when auto-processing raw .lri inputs
+        #[arg(long, default_value_t = 72)]
+        planes: usize,
+        /// Force CPU-only stereo if auto-processing raw .lri inputs
+        #[arg(long)]
+        cpu_only: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -665,6 +706,36 @@ fn main() -> Result<()> {
                 no_hwdec,
             };
             gyro::run_live_stabilizer(&opts)?;
+        }
+
+        Commands::ScanMerge {
+            inputs,
+            out,
+            voxel_mm,
+            max_corr_mm,
+            icp_iters,
+            turntable_step_deg,
+            no_imu_prior,
+            sor_k,
+            sor_std,
+            stereo_width,
+            planes,
+            cpu_only,
+        } => {
+            scan_merge::run_scan_merge(&scan_merge::ScanMergeConfig {
+                inputs,
+                out_dir: out,
+                voxel_mm,
+                max_corr_mm,
+                icp_iters,
+                turntable_step_deg,
+                use_imu_prior: !no_imu_prior,
+                sor_k,
+                sor_std,
+                stereo_width,
+                planes,
+                cpu_only,
+            })?;
         }
     }
     Ok(())
@@ -1395,6 +1466,130 @@ mod tests {
         assert!(r_dup.contains("\"saved\":\"shot_1.dng\""), "Expected deduped shot_1.dng, got: {r_dup}");
 
         srv.shutdown();
+        let _ = fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn test_multi_station_3d_icp_merge_and_transforms_export() {
+        use crate::scan_merge::{
+            read_ply_points, run_scan_merge, write_ply_points, Point3D, ScanMergeConfig,
+        };
+
+        let td = std::env::temp_dir().join("pv9_scan_merge_test");
+        let _ = fs::remove_dir_all(&td);
+        let st0 = td.join("station0_3d");
+        let st1 = td.join("station1_3d");
+        let out_dir = td.join("merged");
+        fs::create_dir_all(&st0).unwrap();
+        fs::create_dir_all(&st1).unwrap();
+
+        // Build a synthetic 3D corner + raised block (3 orthogonal planes so 6-DOF pose is fully constrained)
+        let mut world_pts: Vec<Point3D> = Vec::new();
+        for ix in -15..=15 {
+            for iy in -15..=15 {
+                let x = ix as f32 * 4.0;
+                let y = iy as f32 * 4.0;
+                // Back wall at z = 320 mm
+                world_pts.push(Point3D {
+                    p: [x, y, 320.0],
+                    n: [0.0, 0.0, -1.0],
+                    rgb: [180, 190, 210],
+                });
+                // Left angled wall
+                if ix <= -5 {
+                    world_pts.push(Point3D {
+                        p: [-60.0, y, 320.0 - (ix + 15) as f32 * 4.0],
+                        n: [1.0, 0.0, 0.0],
+                        rgb: [120, 200, 160],
+                    });
+                }
+                // Bottom floor shelf
+                if iy >= 5 {
+                    world_pts.push(Point3D {
+                        p: [x, 60.0, 320.0 - (iy - 5) as f32 * 4.0],
+                        n: [0.0, -1.0, 0.0],
+                        rgb: [220, 170, 120],
+                    });
+                }
+            }
+        }
+
+        // Station 1 observes the same 3D scene rotated by 14 deg around Y and shifted by (12, -6, 8) mm
+        let theta = 14.0_f64.to_radians();
+        let (ct, st) = (theta.cos(), theta.sin());
+        // World -> Station1 inverse transform: p_s1 = R^T * (p_w - t)
+        let t_gt = [12.0_f64, -6.0, 8.0];
+        let mut st1_pts: Vec<Point3D> = Vec::with_capacity(world_pts.len());
+        for pt in &world_pts {
+            let dx = pt.p[0] as f64 - t_gt[0];
+            let dy = pt.p[1] as f64 - t_gt[1];
+            let dz = pt.p[2] as f64 - t_gt[2];
+            let x1 = ct * dx - st * dz;
+            let y1 = dy;
+            let z1 = st * dx + ct * dz;
+            let nx1 = ct * pt.n[0] as f64 - st * pt.n[2] as f64;
+            let ny1 = pt.n[1] as f64;
+            let nz1 = st * pt.n[0] as f64 + ct * pt.n[2] as f64;
+            st1_pts.push(Point3D {
+                p: [x1 as f32, y1 as f32, z1 as f32],
+                n: [nx1 as f32, ny1 as f32, nz1 as f32],
+                rgb: pt.rgb,
+            });
+        }
+
+        write_ply_points(&st0.join("pointcloud.ply"), &world_pts).unwrap();
+        write_ply_points(&st1.join("pointcloud.ply"), &st1_pts).unwrap();
+
+        // Provide a slightly noisy IMU prior (11 deg instead of 14 deg) so ICP must refine it
+        let half_noisy = (11.0_f64.to_radians()) * 0.5;
+        fs::write(
+            st0.join("scan_station.json"),
+            serde_json::json!({
+                "pose": { "quat": [0.0, 0.0, 0.0, 1.0], "deltaAltitudeM": 0.0 },
+                "intrinsics": { "fx": 1600.0, "fy": 1600.0, "cx": 1008.0, "cy": 754.0 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            st1.join("scan_station.json"),
+            serde_json::json!({
+                "pose": { "quat": [0.0, half_noisy.sin(), 0.0, half_noisy.cos()], "deltaAltitudeM": 0.0 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        run_scan_merge(&ScanMergeConfig {
+            inputs: vec![st0.clone(), st1.clone()],
+            out_dir: out_dir.clone(),
+            voxel_mm: 2.0,
+            max_corr_mm: 35.0,
+            icp_iters: 45,
+            turntable_step_deg: None,
+            use_imu_prior: true,
+            sor_k: 8,
+            sor_std: 2.5,
+            stereo_width: 400,
+            planes: 32,
+            cpu_only: true,
+        })
+        .unwrap();
+
+        let merged = read_ply_points(&out_dir.join("merged_cloud.ply")).unwrap();
+        assert!(merged.len() > 500, "Merged cloud too small: {}", merged.len());
+
+        let rep: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("merge_report.json")).unwrap())
+                .unwrap();
+        let rmse = rep["stations"][1]["rmseMm"].as_f64().unwrap();
+        assert!(rmse < 0.75, "Expected ICP RMSE < 0.75 mm, got {rmse:.3} mm");
+
+        let tr: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("transforms.json")).unwrap())
+                .unwrap();
+        assert_eq!(tr["frames"].as_array().unwrap().len(), 2);
+
         let _ = fs::remove_dir_all(&td);
     }
 }

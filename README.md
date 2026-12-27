@@ -31,7 +31,7 @@ Turn an end-of-life **Nokia 9 PureView** (Android 10, Snapdragon 845, 5× 12MP Z
 4. **NixOS RTX 2000 Unified Rust + `wgpu` + `ratatui` Studio Suite (`tools/pureview-lab/`)**
    - **`pureview-tui` (`pureview-lab tui`):** Always-on native Rust Ratatui cyberpunk sci-fi telemetry deck (responsive XMonad tiling, live 5-node optical array, 3-row throughput oscilloscope, live 9-DOF/baro/Lux/Hall telemetry, NVDEC `mpv` monitor, keyframe-aligned `.mkv` + `.gcsv` recording, `.pose.json` sidecars, pure-Rust LAN Watch/iPhone reverse proxy).
    - **`pureview-stream-rx` & `pureview-dng-receiver`:** Headless PV9S studio receiver and multi-threaded Wi-Fi HTTP/WebDAV DNG/JPEG upload daemon (with built-in SHA-256 & NixOS systemd support) compiled into the exact same single Rust binary.
-   - **`pureview-lri-inspect`, `pureview-lri-unpack`, `pureview-lri-3d`, `pureview-stabilize`, `pureview-live-stab`:** All powered by the same **100% free native Rust + `wgpu` (Vulkan Compute) + `rayon`** binary — unpack 5-camera `.lri` containers into **5× 16-bit Adobe DNG 1.4 files**, reconstruct metric 3D point clouds & 5-sensor L-RGB fusion on your RTX 2000 Ada via Vulkan Compute, and stabilize offline `.mkv`+`.gcsv` or live `PV9S` streams with zero unfree dependencies.
+    - **`pureview-lri-inspect`, `pureview-lri-unpack`, `pureview-lri-3d`, `pureview-scan-merge`, `pureview-stabilize`, `pureview-live-stab`:** All powered by the same **100% free native Rust + `wgpu` (Vulkan Compute) + `rayon`** binary — unpack 5-camera `.lri` containers into **5× 16-bit Adobe DNG 1.4 files**, reconstruct metric 3D point clouds & 5-sensor L-RGB fusion on your RTX 2000 Ada via Vulkan Compute (`1.64s`), merge multi-station 3D scans via IMU-seeded Point-to-Plane ICP + 3DGS `transforms.json`, and stabilize offline `.mkv`+`.gcsv` (`21.4 fps` 4K30) or live `PV9S` streams with zero unfree dependencies.
 
 5. **Stage-2 Unlocked Bootloader / AOSP `priv-app` & Parametric 3D Rig (`rom/stage2-aosp-privapp/`, `hardware/rig-openscad/`)**
    - Soong `Android.bp`, `privapp-permissions-pureview.xml`, minimal AOSP 10 (`VNDK 29`) product makefile, Snapdragon 845 tuning, and parametric OpenSCAD cooled NVMe cinema cage.
@@ -65,7 +65,7 @@ Preview changes first with `--dry-run`, then apply:
 
 ### 4. Start Wireless DNG Auto-Receive on Your Computer (Optional)
 ```bash
-python3 ./tools/companion/pc_dng_receiver.py ./PureViewCaptures --port 9090
+nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 ```
 Enter the printed `http://<pc-ip>:9090/upload` URL in the phone's **Wi-Fi / BT** drawer and tap **Save & Enable Sync**.
 

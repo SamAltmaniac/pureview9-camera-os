@@ -211,6 +211,11 @@ let
     "live-stab"
     "Native Rust + wgpu (Vulkan Compute) real-time low-latency gyro stabilizer for live Nokia 9 PureView PV9S video streams";
 
+  pureview-scan-merge = mkLabWrapper
+    "pureview-scan-merge"
+    "scan-merge"
+    "Native Rust multi-station 3D scanner merger (IMU/barometer/turntable pose seeding, trimmed Point-to-Plane ICP, voxel fusion, binary PLY & 3DGS transforms.json)";
+
   pureview9-tools = symlinkJoin {
     name = "pureview9-tools-1.0.0";
     paths = [
@@ -227,10 +232,11 @@ let
       pureview-lri-3d
       pureview-stabilize
       pureview-live-stab
+      pureview-scan-merge
       pkgs.android-tools
     ];
     meta = with lib; {
-      description = "Complete 100% free unified Rust+wgpu+Ratatui host toolkit (Cyberpunk TUI, 3D/L-RGB/Gyro Lab, PV9S receiver, ADB/fastboot, recon, provisioning, rollback) for Nokia 9 PureView";
+      description = "Complete 100% free unified Rust+wgpu+Ratatui host toolkit (Cyberpunk TUI, 3D/L-RGB/Gyro Lab, multi-station 3D merger, PV9S receiver, ADB/fastboot, recon, provisioning, rollback) for Nokia 9 PureView";
       platforms = platforms.linux;
     };
   };
@@ -251,6 +257,7 @@ in
     pureview-lri-3d
     pureview-stabilize
     pureview-live-stab
+    pureview-scan-merge
     pureview9-tools
     ;
 }

@@ -506,6 +506,11 @@ fn guided_filter_f32(guide: &[f32], src: &[f32], w: usize, h: usize, radius: usi
     (0..npix).map(|i| mean_a[i] * guide[i] + mean_b[i]).collect()
 }
 
+fn make_odd(n: usize, min_v: usize, max_v: usize) -> usize {
+    let c = n.clamp(min_v, max_v);
+    if c % 2 == 1 { c } else { c + 1 }
+}
+
 pub fn refine_depth_guided(
     depth_mm: &[f32],
     conf: &[f32],
@@ -520,41 +525,65 @@ pub fn refine_depth_guided(
     let dmax = max_depth_mm as f32;
 
     let inv_d: Vec<f32> = depth_mm.iter().map(|&d| 1.0 / d.clamp(dmin, dmax)).collect();
-    let w0: Vec<f32> = conf
-        .iter()
-        .map(|&c| {
-            let t = ((c - 0.04) / 0.25).clamp(0.0, 1.0);
-            t * t
+
+    // Scale-aware texture energy from guide_luma so pitch-black/flat regions
+    // (e.g. dark screens, blank walls) don't anchor noisy stereo matches.
+    let g_p99 = percentile_f32(guide_luma, 99.0).max(1e-3);
+    let g_norm: Vec<f32> = guide_luma.iter().map(|&g| (g / g_p99).clamp(0.0, 1.0)).collect();
+    let tex_win = make_odd((w as f32 * 0.012).round() as usize, 5, 19);
+    let (_, g_std, _) = zncc_prep(&g_norm, w, h, tex_win);
+
+    let w0: Vec<f32> = (0..npix)
+        .map(|i| {
+            let c_term = ((conf[i] - 0.08) / 0.30).clamp(0.0, 1.0);
+            let t_term = ((g_std[i] - 0.008) / 0.035).clamp(0.15, 1.0);
+            let w_val = c_term * t_term;
+            w_val * w_val
         })
         .collect();
 
     let mut filled = inv_d.clone();
     let mut w_cur = w0.clone();
 
-    for win in [65usize, 31, 15] {
+    // Scale-aware multi-scale confidence-weighted propagation pyramid
+    let wf = w as f32;
+    let pyr_wins = [
+        make_odd((wf * 0.14).round() as usize, 45, 181),
+        make_odd((wf * 0.07).round() as usize, 25, 95),
+        make_odd((wf * 0.035).round() as usize, 15, 49),
+        make_odd((wf * 0.017).round() as usize, 9, 25),
+    ];
+
+    for win in pyr_wins {
         let fw: Vec<f32> = filled.iter().zip(w_cur.iter()).map(|(&f, &w)| f * w).collect();
         let num = box_mean_f32(&fw, w, h, win);
         let den = box_mean_f32(&w_cur, w, h, win);
         for i in 0..npix {
             let valid = den[i] > 1e-5;
             let interp = if valid { num[i] / den[i].max(1e-5) } else { filled[i] };
-            let blend = (w0[i] * 4.0).clamp(0.0, 1.0);
+            let blend = (w0[i] * 2.5).clamp(0.0, 1.0);
             filled[i] = blend * inv_d[i] + (1.0 - blend) * interp;
-            if valid && w_cur[i] < 0.15 {
-                w_cur[i] = 0.15;
+            if valid && w_cur[i] < 0.12 {
+                w_cur[i] = 0.12;
             }
         }
     }
 
-    let g_p99 = percentile_f32(guide_luma, 99.0).max(1e-3);
-    let g_norm: Vec<f32> = guide_luma.iter().map(|&g| (g / g_p99).clamp(0.0, 1.0)).collect();
-    let refined_inv = guided_filter_f32(&g_norm, &filled, w, h, 9, 2e-3);
+    // Two-pass scale-aware edge-preserving guided filter:
+    // Pass 1 (broad): smooths flat/textureless interiors to eliminate orange-peel normals.
+    // Pass 2 (crisp): snaps depth discontinuities cleanly onto high-contrast guide edges.
+    let rad_broad = (w / 55).clamp(9, 25);
+    let rad_fine = (w / 110).clamp(5, 13);
+    let broad_inv = guided_filter_f32(&g_norm, &filled, w, h, rad_broad, 1.5e-3);
+    let refined_inv = guided_filter_f32(&g_norm, &broad_inv, w, h, rad_fine, 6e-4);
 
     let inv_lo = 1.0 / dmax;
     let inv_hi = 1.0 / dmin;
     (0..npix)
         .map(|i| {
-            let anchor = ((conf[i] - 0.22) / 0.35).clamp(0.0, 1.0);
+            // Only anchor truly high-confidence textured pixels back to raw inv_d;
+            // keep low-texture interiors glass-smooth from the guided filter.
+            let anchor = (((conf[i] - 0.35) / 0.35).clamp(0.0, 1.0) * w0[i]).clamp(0.0, 0.75);
             let fi = (anchor * inv_d[i] + (1.0 - anchor) * refined_inv[i]).clamp(inv_lo, inv_hi);
             1.0 / fi
         })
@@ -1124,7 +1153,12 @@ pub fn run_lri_3d_pipeline(input_path: &Path, out_dir: Option<&Path>, cfg: &Lri3
         src_ids.push(cid.clone());
     }
 
-    let win = if cfg.window % 2 == 1 { cfg.window } else { cfg.window + 1 };
+    let base_win = if cfg.window % 2 == 1 { cfg.window } else { cfg.window + 1 };
+    let win = if sw > 850 {
+        make_odd(((base_win as f64) * (sw as f64 / 800.0)).round() as usize, base_win, 19)
+    } else {
+        base_win
+    };
     let (_, ref_std, ref_norm) = zncc_prep(&ref_luma_s, sw, sh, win);
     let src_norms: Vec<Vec<f32>> = src_imgs_s
         .par_iter()

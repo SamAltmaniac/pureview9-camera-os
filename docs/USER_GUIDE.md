@@ -25,7 +25,8 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
 | **5-Cam `.lri` Live Interceptor** | `HybridLightPipeline` (`L` key) + `pureview-lri-inspect` (`pureview-lab`) | ✅ | ✅ | Captures 72–120 MB 5-sensor `.lri` before deletion | Verified on HW |
 | **5-Sensor `.lri` Unpacker** | `pureview-lri-unpack` (`pureview-lab unpack`) | ✅ | ✅ | Native Rust+Rayon → 5× 16-bit Adobe DNG 1.4 + `contact_sheet.png` + `calibration.json` + `.npz` | Verified on HW |
-| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, guided depth, `.ply` cloud, L-RGB fusion | Verified on HW (`1.64s` 1200px×96) |
+| **5-Cam 3D Scanner & L-RGB Lab** | `pureview-lri-3d` (`pureview-lab 3d`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** / Rayon CPU 5-cam plane-sweep stereo, scale-aware guided depth, `.ply` cloud, L-RGB fusion | Verified on HW (`1.64s` 1200px×96) |
+| **Multi-Station 3D Scan Merger** | `pureview-scan-merge` (`pureview-lab scan-merge`) | ✅ | ✅ | Native Rust IMU/barometer/turntable pose seed + trimmed Point-to-Plane ICP + voxel fusion + 3DGS `transforms.json` | Built & Tested |
 | **9-Sensor Pose & 3D Hall Triggers** | `RigSensorHub` (`Z` key, `.pose.json`, `/api/sensors`) | ✅ | ✅ | 9-DOF IMU, Baro `ΔALT`, Lux, `BMM150` 3D Hall, Wave-to-shoot | Verified on HW |
 | **iPhone / Apple Watch / Web Remotes** | `:8080` bridged on `:8088` (`/`, `/remote`, `/watch/*`) | ✅ | ✅ | LAN HTTP + Shortcuts + Portrait iOS UI | Verified on HW |
 | **Bluetooth HID Remote Shutter** | `BluetoothShutterController` | ✅ | ✅ | Any BT clicker (cross-key debounced) | Verified on HW |
@@ -313,6 +314,20 @@ Creates `<lri_stem>_3d/` containing:
 | `scan_station.json` | Machine-readable station manifest merging optical stats with the capture's `RigSensorHub` `.pose.json` sidecar (9-DOF orientation, `ΔALT`, Lux, magnetic accessory slot). |
 
 Useful flags: `--device auto|gpu|wgpu|cpu`, `--stereo-width 1200`, `--planes 96`, `--min-depth-mm 150`, `--max-depth-mm 5000`, `--window 7`, `--conf-thresh 0.08`, `--units mm|m`, `-o <dir>`.
+
+### 4.4 Multi-Station 3D Scan Merger (`pureview-scan-merge` / `pureview-lab scan-merge`)
+Combine 2 or more `.lri` captures (or pre-computed `*_3d/` station folders) into a unified metric 3D point cloud and a Nerfstudio / **3D Gaussian Splatting (3DGS)** pose dataset:
+```bash
+# Orbit / freehand multi-station scan (seeded automatically by 9-DOF IMU + barometer ΔALT):
+nix run .#pureview-scan-merge -- ./StudioCaptures/raw/PV9_5CAM_*_3d -o ./MergedScan --voxel-mm 1.5
+
+# Tripod turntable scan (e.g., object rotated 30° per shot; auto-runs pureview-lri-3d on raw .lri files):
+nix run .#pureview-scan-merge -- ./StudioCaptures/raw/PV9_5CAM_*.lri --turntable-step-deg 30 -o ./TurntableScan
+```
+Produces:
+- **`merged_cloud.ply`**: Unified binary little-endian colored + normal-oriented metric 3D cloud (voxel-fused & Statistical Outlier Removal denoised).
+- **`transforms.json`**: Nerfstudio / 3DGS-compatible camera intrinsics + refined 4×4 `transform_matrix` per station linking each `fused_lrgb.png`.
+- **`merge_report.json`**: Per-station ICP RMSE (mm), inliers, pose seed method, and final bounding box in mm.
 
 ---
 
