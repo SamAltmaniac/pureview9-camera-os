@@ -311,6 +311,18 @@ pub const REC_PRESETS: &[RecordingPreset] = &[
         bitrate: 18,
         label: "Night Security / Blair Witch (Close)",
     },
+    RecordingPreset {
+        id: "lowlight-close-stealth",
+        transport: "usb-studio",
+        blackout: true,
+        raw_offload: true,
+        eis: false,
+        width: 1920,
+        height: 1080,
+        fps: 24,
+        bitrate: 35,
+        label: "Low-Light Close Stealth (HQ)",
+    },
 ];
 
 pub fn get_recording_preset(id: &str) -> Option<RecordingPreset> {

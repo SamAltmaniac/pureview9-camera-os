@@ -117,7 +117,7 @@ enum Commands {
 
     /// Cyberpunk Sci-Fi Telemetry Deck & RTX NVDEC Studio Controller (Ratatui, XMonad-responsive)
     Tui {
-        /// Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange, security-night-close
+        /// Unified recording profile: cinema-4k-gyro, webcam-1080p60-eis, handheld-wifi-eis, scanner-5cam-3d, monochrome-raw-studio, lowlight-longrange, security-night-close, lowlight-close-stealth
         #[arg(long)]
         preset: Option<String>,
         /// Enable on-phone Camera2 electronic video stabilization (keep off for Gyroflow)

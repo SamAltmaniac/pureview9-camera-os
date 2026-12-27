@@ -132,7 +132,7 @@ nix run .#pureview-dng-receiver -- ./PureViewCaptures --port 9090
 nix run .#pureview-restore
 
 # Sci-Fi Always-On Studio Deck — using Unified Recording Profiles (--preset):
-# Presets: cinema-4k-gyro | webcam-1080p60-eis | handheld-wifi-eis | scanner-5cam-3d | monochrome-raw-studio | lowlight-longrange | security-night-close
+# Presets: cinema-4k-gyro | webcam-1080p60-eis | handheld-wifi-eis | scanner-5cam-3d | monochrome-raw-studio | lowlight-longrange | security-night-close | lowlight-close-stealth
 nix run .#pureview-tui -- --preset cinema-4k-gyro \
   --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
 

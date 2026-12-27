@@ -668,6 +668,10 @@ class MainActivity : Activity() {
         oledBlackoutActive = enabled
         cameraEngine.pauseUiHistogram = enabled
         oledBlackoutOverlay.visibility = if (enabled) View.VISIBLE else View.GONE
+        val stealth = settings.activePreset == "lowlight-close-stealth" ||
+            settings.activePreset == "security-night-close"
+        findViewById<View>(R.id.txtBlackoutHint)?.visibility =
+            if (enabled && stealth) View.GONE else View.VISIBLE
         val lp = window.attributes
         lp.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp

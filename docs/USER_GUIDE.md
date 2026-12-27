@@ -17,9 +17,9 @@ This guide covers every implemented feature of **PureView 9 Camera OS** (`au.pur
 | **Dedicated Camera OS Launcher** | `au.pureview.appliance` + `pureview-provision` | ✅ | ✅ | Android 10 user-0 debloat (reversible) | Verified on HW |
 | **4K30 100M / 1080p60 80M Video** | `PV9S` (`:9095`) + `pureview-tui` / `pureview-stream-rx` (`pureview-lab`) | ✅ | ✅ | USB-C 3.1 + RTX NVDEC (~1% CPU), native Rust | Verified on HW |
 | **Adaptive Wi-Fi Video (5G / Safe)** | `wifi-5g` (28M) / `wifi-safe` (10→4M) | ✅ | ✅ | 5 GHz / 2.4 GHz LAN, lossless RAW/IMU | Verified on HW |
-| **7 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether + night/torch switch | Built & Tested |
+| **8 Unified Recording Presets** | `--preset`, TUI `X`, Web `/`, iPhone `/remote`, `/api/preset` | ✅ | ✅ | Atomic multi-axis camera + tether + night/stealth switch | Built & Tested |
 | **In-Camera Real-Time EIS** | `FastCamera2Engine` (`V` key / `--eis` / Web & iPhone) | ✅ | ✅ | Snapdragon 845 Camera2 EIS | Built & Tested |
-| **Night Security B&W + Torch LED** | `security-night-close` (`N` B&W, `T` LED, `0.8m` focus lock) | ✅ | ✅ | ISP `CONTROL_EFFECT_MODE_MONO` + `FLASH_MODE_TORCH` | Built & Tested |
+| **Night Security & Stealth Low-Light** | `security-night-close` & `lowlight-close-stealth` (`N`, `T`, 0-nit OLED) | ✅ | ✅ | ISP HQ temporal NR + hot-pixel removal + 0-nit blackout (no hint text) | Built & Tested |
 | **200 Hz Gyroflow `.gcsv` + Auto-Stab** | `ImuGyroStreamer` + `pureview-stabilize` (`pureview-lab`) | ✅ | ✅ | **100% Free Rust+`wgpu` RTX Vulkan** single-pass 200 Hz `.gcsv` warp + NVENC + Factory `K` + `vidstab` | Verified on HW (`21.4 fps` 4K30) |
 | **Real-Time Live RTX Gyro Stab** | `pureview-live-stab` (`pureview-lab live-stab`) | ✅ | ✅ | Live `PV9S` → **Rust+`wgpu` Vulkan** / Rayon CPU warp → `v4l2`/mpv/MKV | Built & Tested |
 | **Zero-Storage RAM RAW16 `.dng`** | `Space` / `--raw-offload` | ✅ | ✅ | 12 MP single-eye DNG streamed from RAM | Verified on HW |
@@ -160,11 +160,15 @@ Instead of juggling 8 separate flags every time you change shoots, use a **Recor
 | **`scanner-5cam-3d`** | `usb-studio` | 4K30 link + 5-Cam `.lri` | `LIGHT_5CAM_DIRECT` / `DEPTH_1200` | **OFF** | **ON** | OFF | Hardware `LOCK` tripod detect + `.pose.json` |
 | **`monochrome-raw-studio`** | `usb-studio` | 4K30 link + 5-Cam `.lri` | `LIGHT_5CAM_DIRECT` / `MONO_3CAM` | **OFF** | **ON** | OFF | Tripod / `pureview-lri-3d-gpu` L-RGB & 3-mono |
 | **`lowlight-longrange`** | `wifi-safe` | 720p30 10→4M adaptive | `FAST_CAMERA2_PRO` / `NONE` | **OFF** | OFF | OFF | Post-shoot Gyroflow (EIS off prevents dark smear) |
-| **`security-night-close`** | `usb-studio` *(or `--host` Wi-Fi)* | **1080p24 18M HEVC** *(gritty B&W ISP mono, ISO 3200, 1/24s, 0.8 m focus lock)* | `FAST_CAMERA2_PRO` / `MONO_3CAM` | **OFF** | **ON** | **ON** *(stealth)* | Raw handheld Blair Witch / security-cam (`T` toggles Torch LED) |
+| **`security-night-close`** | `usb-studio` *(or `--host` Wi-Fi)* | **1080p24 18M HEVC** *(gritty B&W ISP mono, ISO 3200, 1/24s, 0.8 m focus lock)* | `FAST_CAMERA2_PRO` / `MONO_3CAM` | **OFF** | **ON** | **ON** *(0-nit stealth)* | Raw handheld Blair Witch / security-cam (`T` toggles Torch LED) |
+| **`lowlight-close-stealth`** | `usb-studio` *(or `--host` Wi-Fi)* | **1080p24 35M HEVC** *(HQ color, AE up to 1/24s, 0.7 m focus lock, Spectra 280 HQ temporal NR + hot-pixel removal, torch OFF)* | `FAST_CAMERA2_PRO` / `NONE` | **OFF** | **ON** | **ON** *(0-nit, no hint text)* | Covert / long-runtime stealth monitor (zero visible indicators, ~15.7 GB/hr, 200 Hz gyro) |
 
 ```bash
 # One-command cinema studio launch (4K30 100M, clean Gyroflow IMU, OLED blackout, NVMe RAW):
 nix run .#pureview-tui -- --preset cinema-4k-gyro --remote-port 8088 --record ./StudioCaptures --raw-out ./StudioCaptures/raw
+
+# One-command Stealth Low-Light Close HQ (1080p24 35M color, zero torch/LED/screen glow, HQ temporal NR, auto-record):
+nix run .#pureview-tui -- --preset lowlight-close-stealth --auto-record --remote-port 8088 --record ./StudioCaptures
 
 # One-command Night Security / Blair Witch close-range mode (1080p24 B&W, ISO 3200, 1/24s, 0.8m focus lock, stealth OLED):
 nix run .#pureview-tui -- --preset security-night-close --remote-port 8088 --record ./StudioCaptures

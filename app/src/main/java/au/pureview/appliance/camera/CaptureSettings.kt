@@ -152,6 +152,28 @@ enum class RecordingProfile(
         videoHeightOverride = 1080,
         videoFpsOverride = 24,
         videoBitrateMbpsOverride = 18
+    ),
+    LOWLIGHT_CLOSE_STEALTH(
+        id = "lowlight-close-stealth",
+        label = "Low-Light Close Stealth (HQ)",
+        summary = "1080p24 35M HEVC color, torch OFF, 0-nit pure-black OLED (no hint text), auto-exposure (up to 1/24s), 0.7m close focus lock, HQ temporal NR + hot-pixel suppression, EIS OFF (long-runtime stealth)",
+        transportProfileId = "usb-studio",
+        engineMode = EngineMode.FAST_CAMERA2_PRO,
+        lightPreset = LightVendorPreset.NONE,
+        format = CaptureFormat.RAW_PLUS_JPEG,
+        videoStabilization = false,
+        rawOffloadOnly = true,
+        oledBlackout = true,
+        recommendedStab = "gyroflow",
+        monochromeMode = false,
+        torchEnabled = false,
+        manualIso = null,
+        manualExposureNs = null,
+        manualFocusDiopters = 1.43f,
+        videoWidthOverride = 1920,
+        videoHeightOverride = 1080,
+        videoFpsOverride = 24,
+        videoBitrateMbpsOverride = 35
     );
 
     fun toJson(): JSONObject = JSONObject().apply {

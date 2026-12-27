@@ -581,6 +581,7 @@ class WifiTetherServer(
         <option value="monochrome-raw-studio">Fine-Art 3x Mono / L-RGB</option>
         <option value="lowlight-longrange">Low-Light / Safe RF</option>
         <option value="security-night-close">Night Security / Blair Witch (Close)</option>
+        <option value="lowlight-close-stealth">Low-Light Close Stealth (HQ, No Torch)</option>
       </select>
     </div>
   </div>
@@ -815,6 +816,7 @@ setInterval(poll, 2500);
         <option value="monochrome-raw-studio">3x Mono / L-RGB</option>
         <option value="lowlight-longrange">Low-Light / Safe RF</option>
         <option value="security-night-close">Night Security / Blair Witch</option>
+        <option value="lowlight-close-stealth">Low-Light Close Stealth (HQ)</option>
       </select>
     </div>
     <div class="row">

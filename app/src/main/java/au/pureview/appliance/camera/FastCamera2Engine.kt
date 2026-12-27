@@ -445,6 +445,15 @@ class FastCamera2Engine(
         } else if (s.monochromeMode) {
             // Preserve gritty raw low-light grain instead of smartphone oil-painting denoise
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
+        } else if (s.activePreset == "lowlight-close-stealth") {
+            // Maximize clean shadow quality for no-torch close-range low-light video (24fps gives Spectra 280 full HQ temporal NR budget)
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.HOT_PIXEL_MODE, CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
+            builder.set(
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+            )
         }
 
         // Inject Light Lux Capacitor ASIC vendor tags when in Direct 5-Cam mode

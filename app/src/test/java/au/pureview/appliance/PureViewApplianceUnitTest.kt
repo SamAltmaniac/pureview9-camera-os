@@ -137,9 +137,9 @@ class PureViewApplianceUnitTest {
             val mobileHtml = URL("http://127.0.0.1:$freePort/remote").readText()
             assertTrue(mobileHtml.contains("PureView 9 Remote"))
 
-            // 5. Recording Presets API (list + apply webcam-1080p60-eis + security-night-close)
+            // 5. Recording Presets API (list + apply webcam-1080p60-eis + security-night-close + lowlight-close-stealth)
             val presetsJson = JSONObject(URL("http://127.0.0.1:$freePort/api/presets").readText())
-            assertEquals(7, presetsJson.getJSONArray("presets").length())
+            assertEquals(8, presetsJson.getJSONArray("presets").length())
             val presetConn = (URL("http://127.0.0.1:$freePort/api/preset").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -163,6 +163,21 @@ class PureViewApplianceUnitTest {
             assertEquals(3200, activeSettings.manualIso)
             assertEquals(41_666_667L, activeSettings.manualExposureNs)
             assertEquals(1.25f, activeSettings.manualFocusDiopters)
+
+            val stealthConn = (URL("http://127.0.0.1:$freePort/api/preset").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                outputStream.use { it.write("""{"preset":"lowlight-close-stealth"}""".toByteArray()) }
+            }
+            assertEquals(200, stealthConn.responseCode)
+            assertEquals("lowlight-close-stealth", activeSettings.activePreset)
+            assertEquals(false, activeSettings.torchEnabled)
+            assertEquals(false, activeSettings.monochromeMode)
+            assertEquals(false, activeSettings.videoStabilization)
+            assertEquals(null, activeSettings.manualIso)
+            assertEquals(null, activeSettings.manualExposureNs)
+            assertEquals(1.43f, activeSettings.manualFocusDiopters)
         } finally {
             server.stop()
             tempDir.deleteRecursively()
